@@ -26,7 +26,7 @@ from finagentos.data.snapshots import (
     state_digest,
     verify_snapshot_files,
 )
-from finagentos.data.workspace import Workspace
+from finagentos.data.workspace import Workspace, WorkspaceConfig
 from finagentos.domain.accounts import Account, AccountCategory, AccountType, SignRule
 
 __all__ = ["WorkspaceReader"]
@@ -74,6 +74,19 @@ class WorkspaceReader:
                 )
             )
         return accounts
+
+    def account_id_codes(self) -> dict[str, str]:
+        """Return the mapping of stored account ids to their account codes.
+
+        Import rows reference the stored account id; the kernel's chart is
+        keyed by account code, so the adapter needs this translation.
+        """
+        rows = self._connection.execute("SELECT id, code FROM account ORDER BY code").fetchall()
+        return {row[0]: row[1] for row in rows}
+
+    def workspace_config(self) -> WorkspaceConfig:
+        """Return the workspace configuration (currency, model version)."""
+        return self._workspace.config
 
     def periods(self) -> list[PeriodRecord]:
         """Return the calendar periods, earliest first."""

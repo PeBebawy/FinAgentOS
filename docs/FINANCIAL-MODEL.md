@@ -155,8 +155,128 @@ mapping written in another key order — produce the same digest.
 | Stable digests across equivalent inputs | `tests/property/test_serialization_properties.py` |
 | Domain dependency boundaries | `tests/architecture/test_domain_boundaries.py` |
 
+## 7. Kernel rules (milestone B3)
+
+The kernel (`src/finagentos/kernel/`) is the only producer of financial
+numbers (AGENTS.md rule 8). It is a pure function layer over explicit,
+in-memory input datasets: no clock, no network, no randomness. These rules
+extend §1–§5 above; where they overlap, the rules above win.
+
+### Datasets and explicit selection
+
+- A **dataset** is one kind (`actual`, `budget`, `scenario`) under one label
+  the caller chose. Labels are unique per snapshot. The kernel never
+  silently combines actual, budget or scenario datasets (PRD §7.3): the
+  actual dataset and the comparison basis are resolved by label, or by kind
+  only when exactly one dataset of that kind exists — otherwise the caller
+  must pass the explicit label (`AmbiguousDatasetError`).
+- Import rows reference account ids; the storage adapter
+  (`snapshot_from_reader`) translates them to account codes and normalises
+  the storage kinds `actual`/`actuals`/`budget`/`scenario`. Rows whose
+  status is not `accepted` are not computed.
+- Every kernel row carries its lineage: the import batch id, the source row
+  id and the source-file SHA-256. Every computed P&L and variance line
+  carries the merged lineage of its inputs plus the model version.
+
+### Integrity rules
+
+- A duplicate `(account, period)` group **spanning several import batches
+  inside one dataset** is refused (`AmbiguousDatasetError`): a superseded
+  re-import must never be silently added to the batch it replaced. Within
+  one batch, several rows for the same account and period are legitimate
+  detail rows and are summed exactly, with every source row id preserved.
+- Rows booked against a **derived** account are refused
+  (`DataIntegrityError`): the kernel computes derived subtotals itself, and
+  an entered derived value would double-count them.
+- Mixed currencies are refused (`CurrencyConsistencyError`); the MVP
+  supports exactly one currency per workspace.
+
+### Articulation and missing data
+
+- The P&L derives `Revenue - COGS = Gross Profit` and
+  `Gross Profit - Opex = Operating Result` explicitly. The articulation
+  residual (AC-3.1) is asserted exactly `0` on both sides — never a
+  rounding artefact.
+- A **derived subtotal is computed per side, only when all its inputs on
+  that side are available**. A missing input makes that side unavailable
+  (`None`, reason `missing_input`); missing data is never treated as a
+  genuine zero, and a zero row is a genuine zero.
+- A chart account with no rows on a side is missing data on that side
+  (reason `no_rows`), not a zero.
+- `OTHER` accounts are reported as informational lines and are excluded
+  from the articulation and from the operating result (owner assumption).
+- The operating-result line carries no account in the chart (the chart has
+  no `OPERATING_RESULT` type); it is synthesised by the kernel with the
+  profit-type sign rule (AC-3.6). A declared `GROSS_PROFIT` account is used
+  for the gross-profit line when present, otherwise synthesised.
+
+### Variance
+
+- Variance is always `actual - budget` on the natural sign of the metric,
+  with the comparison basis recorded explicitly on every line
+  (`actual_vs_<label>`).
+- A zero budget produces the absolute variance but **no** percentage
+  (reason `zero_budget`): no division error, never a silently-reported 0 %
+  (AC-3.3).
+- **Percentage convention (owner assumption):** the percentage is
+  `variance / abs(budget)`, so its sign always matches the sign of the
+  absolute variance. The unrounded ratio is computed at the 28-digit
+  working precision; `variance_pct_presented` rounds it half-up to four
+  decimals (0.01 percentage points, inside the PRD §7.4 0.1 pp tolerance)
+  — the presentation boundary only.
+- A line with a missing side has no variance at all; the reason is
+  `missing_actual`, `missing_<basis label>` or `missing_both`.
+
+### Margins
+
+- The kernel computes two margins: `gross margin = gross profit / revenue`
+  and `operating margin = operating result / revenue`.  A margin is a
+  **ratio** (`1 == 100 %`), never a percentage; a difference of two margins
+  is a difference of ratios and becomes a *percentage-point* value only at
+  the presentation boundary (`difference_presented`, half-up to four ratio
+  decimals = 0.01 pp).
+- **A margin is computed only when it is defined (owner assumption).**  The
+  profit input of the side and the revenue of the side must both be
+  available (`missing_input` otherwise — missing data is never a zero), and
+  the revenue must be **strictly positive**: a zero revenue gives reason
+  `zero_revenue` and a negative revenue gives reason `negative_revenue`.
+  No margin is ever invented for an undefined ratio and no division error
+  escapes.
+- The difference `actual margin - budget margin` is Favourable when
+  positive: margins are profit-type metrics (PRD §7.3).  Every margin line
+  carries the merged lineage of its profit and revenue inputs, the
+  comparison basis and the model version.
+
+### Digests
+
+- `state_digest(snapshot)` is the SHA-256 of the canonical JSON of the
+  snapshot (accounts, datasets with their rows, actual label, comparison
+  basis, currency, model version) and is invariant under input-order
+  permutation (NFR-13).
+
 ---
 
-*End of the B1 financial-domain rules. No acceptance criterion, benchmark or
+## 8. Test coverage of the kernel rules (milestone B3)
+
+| Rule | Where it is proved |
+|---|---|
+| P&L articulation exactly 0 (AC-3.1) | `tests/golden/test_golden_pnl.py`, `tests/unit/test_kernel_pnl.py`, `tests/property/test_kernel_properties.py` |
+| Golden fixture matches hand-computed values (AC-3.4) | `tests/golden/test_golden_pnl.py` |
+| Sign-convention table, both directions (AC-3.2) | `tests/unit/test_kernel_variance.py`, `tests/property/test_kernel_properties.py` |
+| Operating result is profit-type (AC-3.6) | `tests/golden/test_golden_pnl.py`, `tests/unit/test_kernel_variance.py` |
+| Zero budget: no ratio, no error (AC-3.3) | `tests/unit/test_kernel_variance.py`, `tests/property/test_kernel_properties.py` |
+| Missing data is not zero | `tests/unit/test_kernel_pnl.py` |
+| Negative financial values | `tests/unit/test_kernel_pnl.py` |
+| Currency consistency | `tests/unit/test_kernel_pnl.py` |
+| Period isolation | `tests/unit/test_kernel_pnl.py` |
+| Duplicate/superseded batches refused; explicit selection | `tests/unit/test_kernel_pnl.py`, `tests/integration/test_kernel_storage.py` |
+| Derived accounts not double-counted | `tests/unit/test_kernel_pnl.py` |
+| Input-order independence and deterministic digest | `tests/unit/test_kernel_pnl.py`, `tests/property/test_kernel_properties.py` |
+| Kernel over the storage layer with lineage | `tests/integration/test_kernel_storage.py` |
+| Margins: defined only for positive revenue; ratios unrounded | `tests/unit/test_kernel_margins.py` |
+
+---
+
+*End of the B1+B3 financial rules. No acceptance criterion, benchmark or
 test referenced above has been executed outside the test suite reported in
 the milestone completion report.*
