@@ -15,14 +15,22 @@ Milestone B3 scope (docs/ARCHITECTURE.md §17):
 * :func:`margin_lines` — gross and operating margins with their
   actual-vs-budget difference in percentage points;
 * :func:`state_digest` — deterministic digest of the snapshot inputs
-  (NFR-13).
+  (NFR-13);
+* :func:`decompose` — rate/volume decomposition with an explicit
+  unexplained remainder and rounding residual (AC-4.1-AC-4.5).
 
-Rate/volume decomposition, contribution ranking and data quality are B5/B4
-scope and intentionally absent here.
+Contribution ranking and data quality are later B5/B4 scope and
+intentionally absent here.
 """
 
 from __future__ import annotations
 
+from finagentos.kernel.decomposition import (
+    Decomposition,
+    decompose,
+    decomposition_lines,
+    residual_bound_minor_units,
+)
 from finagentos.kernel.digest import state_digest
 from finagentos.kernel.errors import (
     AmbiguousDatasetError,
@@ -54,6 +62,7 @@ from finagentos.kernel.snapshot import (
     DATASET_KINDS,
     AccountValue,
     Dataset,
+    DriverAssumption,
     KernelLineage,
     KernelRow,
     Snapshot,
@@ -79,6 +88,8 @@ __all__ = [
     "CurrencyConsistencyError",
     "DataIntegrityError",
     "Dataset",
+    "Decomposition",
+    "DriverAssumption",
     "DuplicateDatasetLabelError",
     "InvalidComparisonBasisError",
     "KernelError",
@@ -96,9 +107,12 @@ __all__ = [
     "VarianceLine",
     "articulation_residual",
     "build_snapshot",
+    "decompose",
+    "decomposition_lines",
     "margin_lines",
     "pnl_lines",
     "presented_percentage",
+    "residual_bound_minor_units",
     "resolve_dataset",
     "snapshot_from_reader",
     "state_digest",

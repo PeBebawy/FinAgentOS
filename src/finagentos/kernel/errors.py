@@ -32,6 +32,7 @@ __all__ = [
     "KernelError",
     "UnknownAccountError",
     "UnknownBatchError",
+    "UnknownDatasetError",
 ]
 
 
@@ -72,6 +73,10 @@ class UnknownAccountError(KernelError, ValueError):
 
 class UnknownBatchError(KernelError, ValueError):
     """Raised when a selected import batch does not exist."""
+
+
+class UnknownDatasetError(KernelError, ValueError):
+    """Raised when a driver assumption names a dataset the snapshot does not hold."""
 
 
 class DuplicateDatasetLabelError(KernelError, ValueError):

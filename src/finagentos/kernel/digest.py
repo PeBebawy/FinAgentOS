@@ -4,12 +4,13 @@ The digest is the lowercase hexadecimal SHA-256 of the canonical JSON of the
 snapshot: sorted keys, canonical decimal strings, fixed separators, UTF-8
 with LF endings — no locale, no platform, no dictionary insertion order.
 The same inputs produce the same digest on every OS and Python version, and
-an input-order permutation of the same dataset produces the same digest as
-well.
+an input-order permutation of the same dataset — or of the same driver
+assumptions — produces the same digest as well.
 """
 
 from __future__ import annotations
 
+from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.serialization import sha256_digest
 from finagentos.kernel.snapshot import Snapshot
 
@@ -42,6 +43,26 @@ def _snapshot_payload(snapshot: Snapshot) -> dict[str, object]:
         ]
         rows.sort(key=lambda item: (item["account_id"], item["period_id"], item["row_id"]))
         datasets[dataset.label] = {"kind": dataset.kind, "rows": rows}
+    drivers = [
+        {
+            "account_id": driver.account_id,
+            "assumption_id": driver.assumption_id,
+            "dataset_label": driver.dataset_label,
+            "period_id": driver.period_id,
+            "quantity": canonical_decimal(driver.quantity),
+            "rate": canonical_decimal(driver.rate.amount),
+            "unit": driver.unit,
+        }
+        for driver in snapshot.drivers
+    ]
+    drivers.sort(
+        key=lambda item: (
+            item["dataset_label"],
+            item["account_id"],
+            item["period_id"],
+            item["assumption_id"],
+        )
+    )
     return {
         "accounts": accounts,
         "actual_label": snapshot.actual_label,
@@ -49,6 +70,7 @@ def _snapshot_payload(snapshot: Snapshot) -> dict[str, object]:
         "currency": snapshot.currency.code,
         "currency_exponent": snapshot.currency.exponent,
         "datasets": datasets,
+        "drivers": drivers,
         "model_version": snapshot.model_version,
     }
 

@@ -106,8 +106,15 @@ codebase.
 - `rounding_remainder(value, exponent)` reports the discarded amount
   explicitly, so a rounding decision is always visible.
 
-*Pending (B5):* the decomposition residual bound (`floor(n/2)` minor units)
-and the data-integrity hard stop.
+*B5 decomposition (implemented in `src/finagentos/kernel/decomposition.py`):*
+the unrounded identity is `V = rate + volume + unexplained`, where
+`unexplained` is the ledger-versus-driver difference and is never absorbed
+into a component. Presentation adds a separate residual,
+`R(V) - [R(rate) + R(volume) + R(unexplained)]`. Each of `n` independently
+rounded components contributes at most half a minor unit of error, so
+`|residual| <= n/2` minor units (`1` for two, `1.5` for three, `2` for four).
+A residual beyond the bound raises a data-integrity error and is never
+published (AC-4.5).
 
 ---
 

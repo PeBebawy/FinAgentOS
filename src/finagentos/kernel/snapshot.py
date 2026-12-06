@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Final
 
 from finagentos.data.reader import WorkspaceReader
@@ -42,6 +43,7 @@ from finagentos.kernel.errors import (
     InvalidComparisonBasisError,
     UnknownAccountError,
     UnknownBatchError,
+    UnknownDatasetError,
 )
 
 __all__ = [
@@ -50,6 +52,7 @@ __all__ = [
     "DATASET_KIND_BUDGET",
     "DATASET_KIND_SCENARIO",
     "Dataset",
+    "DriverAssumption",
     "KernelLineage",
     "KernelRow",
     "Snapshot",
@@ -130,6 +133,67 @@ class Dataset:
 
 
 @dataclass(frozen=True, slots=True)
+class DriverAssumption:
+    """One driver assumption: an exact quantity and rate for one line.
+
+    A rate/volume decomposition (PRD §7.5) needs four inputs — the
+    quantity and the rate of the actual side and of the comparison basis.
+    Each assumption is bound to **one dataset label**, so actual and budget
+    drivers are never combined silently, exactly like rows.
+
+    Args:
+        assumption_id: the stable id of the assumption, for lineage.
+        dataset_label: the dataset (``actual``, a budget label, ...) the
+            assumption describes.
+        account_id: the account code the assumption belongs to.  A *derived*
+            account is refused: subtotals are computed by the kernel.
+        period_id: the ``YYYY-MM`` period the assumption applies to.
+        quantity: the exact, unrounded quantity (``q``).  It may be zero or
+            negative; a binary float, ``NaN`` and infinity are rejected.
+        rate: the exact rate per unit (``r``) in the snapshot currency.  It
+            may be finer than the minor unit (e.g. ``0.375`` EUR per unit)
+            and it may be negative.
+        unit: the unit the quantity is counted in (e.g. ``"units"``).
+    """
+
+    assumption_id: str
+    dataset_label: str
+    account_id: str
+    period_id: str
+    quantity: Decimal
+    rate: Money
+    unit: str
+
+    def __post_init__(self) -> None:
+        """Validate the identifiers and normalise the quantity."""
+        for name in ("assumption_id", "dataset_label", "account_id", "period_id", "unit"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"driver assumption {name} must be a non-empty string")
+        quantity = _exact_decimal(self.quantity, "driver quantity")
+        object.__setattr__(self, "quantity", quantity)
+        if not isinstance(self.rate, Money):
+            raise ValueError(
+                f"driver rate must be a Money amount, got {type(self.rate).__name__}"
+            )
+
+
+def _exact_decimal(value: object, what: str) -> Decimal:
+    """Return ``value`` as a finite, exact decimal, refusing binary floats."""
+    if isinstance(value, (bool, float)):
+        raise ValueError(f"{what} must be a Decimal or int; binary floating point is not allowed")
+    if isinstance(value, int):
+        return Decimal(value)
+    if not isinstance(value, Decimal):
+        raise ValueError(f"{what} must be a Decimal, got {type(value).__name__}")
+    if not value.is_finite():
+        raise ValueError(f"{what} must be finite, got {value!r}")
+    if value.is_zero() and value.is_signed():
+        return -value
+    return value
+
+
+@dataclass(frozen=True, slots=True)
 class KernelLineage:
     """The evidence chain of one computed kernel value."""
 
@@ -179,7 +243,9 @@ class Snapshot:
     actual_label: str
     comparison_basis: str
     model_version: str
+    drivers: tuple[DriverAssumption, ...]
     _values: dict[tuple[str, str, str], AccountValue]
+    _driver_map: dict[tuple[str, str, str], DriverAssumption]
 
     def account(self, account_id: str) -> Account:
         """Return the account definition for ``account_id``."""
@@ -187,6 +253,16 @@ class Snapshot:
             if account.code == account_id:
                 return account
         raise UnknownAccountError(f"account {account_id!r} is not in the chart of accounts")
+
+    def driver(
+        self, dataset_label: str, account_id: str, period_id: str
+    ) -> DriverAssumption | None:
+        """Return the driver assumption of one line in one dataset, or ``None``.
+
+        Missing drivers are ``None``, never a zero quantity or a zero rate:
+        a decomposition may not treat a missing assumption as data.
+        """
+        return self._driver_map.get((dataset_label, account_id, period_id))
 
     def leaf_accounts(self) -> tuple[Account, ...]:
         """Return the accounts the P&L reads, in statement order.
@@ -272,6 +348,40 @@ def _validate_row(row: KernelRow, accounts: dict[str, Account], currency: Curren
             f"row {row.row_id!r} books {row.amount_minor} against derived account "
             f"{row.account_id!r}; derived subtotals are computed by the kernel and "
             "an entered derived value would double-count them"
+        )
+
+
+def _validate_driver(
+    driver: DriverAssumption,
+    accounts: dict[str, Account],
+    labels: set[str],
+    currency: Currency,
+) -> None:
+    """Validate one driver assumption against the chart and the snapshot."""
+    if driver.dataset_label not in labels:
+        raise UnknownDatasetError(
+            f"driver assumption {driver.assumption_id!r} names dataset "
+            f"{driver.dataset_label!r}, which the snapshot does not hold"
+        )
+    try:
+        Period.from_key(driver.period_id)
+    except InvalidPeriodError as error:
+        raise ValueError(f"driver assumption {driver.assumption_id!r}: {error}") from error
+    account = accounts.get(driver.account_id)
+    if account is None:
+        raise UnknownAccountError(
+            f"driver assumption {driver.assumption_id!r} references account "
+            f"{driver.account_id!r}, which is not in the chart of accounts"
+        )
+    if account.derived:
+        raise DataIntegrityError(
+            f"driver assumption {driver.assumption_id!r} targets derived account "
+            f"{driver.account_id!r}; subtotals are computed by the kernel and carry no drivers"
+        )
+    if driver.rate.currency != currency:
+        raise CurrencyConsistencyError(
+            f"driver assumption {driver.assumption_id!r} carries {driver.rate.currency.code} "
+            f"but the snapshot currency is {currency.code}; the kernel never combines currencies"
         )
 
 
@@ -367,6 +477,7 @@ def build_snapshot(
     model_version: str,
     actual_label: str | None = None,
     comparison_basis: str | None = None,
+    drivers: tuple[DriverAssumption, ...] = (),
 ) -> Snapshot:
     """Build an immutable kernel snapshot from explicit datasets.
 
@@ -383,12 +494,18 @@ def build_snapshot(
             sole ``actual`` dataset and must be explicit when two exist.
         comparison_basis: the dataset label (or kind) variances compare
             against, defaulting to the sole ``budget`` dataset.
+        drivers: the driver assumptions (PRD §7.5), each bound to one
+            dataset label, one account and one period.  At most one
+            assumption may exist per ``(dataset, account, period)``.
 
     Raises:
         DuplicateDatasetLabelError: two datasets carry the same label.
-        CurrencyConsistencyError: a row carries another currency.
+        CurrencyConsistencyError: a row or a driver rate carries another
+            currency.
+        UnknownDatasetError: a driver assumption names an unknown dataset.
         UnknownAccountError / DataIntegrityError / AmbiguousDatasetError: a
-            row violates the chart or the integrity rules.
+            row or a driver assumption violates the chart or the integrity
+            rules.
     """
     if not datasets:
         raise ValueError("a snapshot needs at least one dataset")
@@ -417,6 +534,18 @@ def build_snapshot(
         for (account_id, period_id), account_value in aggregated.items():
             values[(dataset.label, account_id, period_id)] = account_value
 
+    driver_map: dict[tuple[str, str, str], DriverAssumption] = {}
+    for driver in drivers:
+        _validate_driver(driver, by_code, set(labels), currency)
+        key = (driver.dataset_label, driver.account_id, driver.period_id)
+        if key in driver_map:
+            raise DataIntegrityError(
+                f"two driver assumptions ({driver_map[key].assumption_id!r}, "
+                f"{driver.assumption_id!r}) describe {driver.account_id} in "
+                f"{driver.period_id} of dataset {driver.dataset_label!r}; select one explicitly"
+            )
+        driver_map[key] = driver
+
     return Snapshot(
         accounts=tuple(accounts),
         currency=currency,
@@ -424,7 +553,11 @@ def build_snapshot(
         actual_label=resolved_actual,
         comparison_basis=resolved_basis,
         model_version=model_version,
+        drivers=tuple(
+            sorted(drivers, key=lambda item: (item.dataset_label, item.account_id, item.period_id))
+        ),
         _values=values,
+        _driver_map=driver_map,
     )
 
 
