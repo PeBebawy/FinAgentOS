@@ -1,0 +1,128 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "finagentos"
+version = "0.0.0"
+description = "FinAgentOS — deterministic financial analysis workspace (under development)"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Proprietary"
+authors = [{ name = "FinAgentOS contributors" }]
+keywords = ["finance", "fp&a", "deterministic", "variance-analysis"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Typing :: Typed",
+]
+# No runtime dependencies yet: B0 is the project skeleton only.
+# Runtime deps (fastapi, uvicorn, pydantic, typer, jinja2, openpyxl, httpx) are
+# introduced by the modules that need them, per docs/ARCHITECTURE.md section 3.
+dependencies = []
+
+[project.optional-dependencies]
+# Development dependencies required for B0 only: test, lint, type check.
+dev = [
+  "pytest>=8.0,<9.0",
+  "ruff>=0.6,<1.0",
+  "mypy>=1.11,<2.0",
+]
+
+[project.urls]
+Documentation = "https://github.com/example/finagentos/tree/main/docs"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+finagentos = ["py.typed"]
+
+# ---------------------------------------------------------------------------
+# Pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+pythonpath = ["src"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+# ---------------------------------------------------------------------------
+# Ruff (lint + format)
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+# docs/ holds PRD.md and ARCHITECTURE.md, which must not be rewritten by tooling.
+# Recent ruff versions format Python code blocks inside Markdown, so docs/ is
+# excluded from both linting and formatting.
+extend-exclude = [".venv", "build", "dist", "docs"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # isort
+  "UP",  # pyupgrade
+  "B",   # flake8-bugbear
+  "C4",  # flake8-comprehensions
+  "SIM", # flake8-simplify
+  "RUF", # ruff-specific
+  "ANN", # flake8-annotations
+  "PTH", # flake8-use-pathlib
+  "D",   # pydocstyle
+]
+ignore = [
+  "D203", # incompatible with D211 (no blank line before class docstring)
+  "D213", # incompatible with D212 (multi-line summary on second line)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D100", "D101", "D102", "D103", "D104", "ANN401"]
+"src/finagentos/__init__.py" = ["D104"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.isort]
+known-first-party = ["finagentos"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+# ---------------------------------------------------------------------------
+# Mypy
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+files = ["src", "tests"]
+mypy_path = "src"
+namespace_packages = true
+explicit_package_bases = true
+strict = true
+warn_unreachable = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+show_error_codes = true
+pretty = true
+plugins = []
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_untyped_calls = false
+disallow_incomplete_defs = false
+check_untyped_defs = true
