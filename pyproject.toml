@@ -24,9 +24,10 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-# Development dependencies required for B0 only: test, lint, type check.
+# Development dependencies: test, lint, type check, property testing.
 dev = [
   "pytest>=8.0,<9.0",
+  "hypothesis>=6.100,<7.0",
   "ruff>=0.6,<1.0",
   "mypy>=1.11,<2.0",
 ]
