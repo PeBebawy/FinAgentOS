@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "format": "csv",
+  "kind": "budget",
+  "encoding": "utf-8",
+  "delimiter": ",",
+  "worksheet": null,
+  "columns": {
+    "account": "Account code",
+    "period": "Year",
+    "amount": "Amount (EUR)",
+    "currency": "Currency",
+    "row_id": null,
+    "description": "Description"
+  },
+  "sign_convention": "as_provided",
+  "period_format": "YYYY",
+  "decimal_separator": ".",
+  "thousands_separator": null,
+  "budget_scope": "annual",
+  "phasing": "equal_split",
+  "formula_policy": "refuse"
+}

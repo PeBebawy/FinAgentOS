@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "format": "csv",
+  "kind": "actual",
+  "encoding": "latin-1",
+  "delimiter": ";",
+  "worksheet": null,
+  "columns": {
+    "account": "Konto",
+    "period": "Monat",
+    "amount": "Betrag",
+    "currency": "Waehrung",
+    "row_id": null,
+    "description": "Beschreibung"
+  },
+  "sign_convention": "as_provided",
+  "period_format": "YYYY-MM",
+  "decimal_separator": ",",
+  "thousands_separator": ".",
+  "budget_scope": "monthly",
+  "phasing": "none",
+  "formula_policy": "refuse"
+}
