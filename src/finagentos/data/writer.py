@@ -34,7 +34,12 @@ from finagentos.data.snapshots import state_digest, write_snapshot_files
 from finagentos.data.workspace import Workspace
 from finagentos.domain.accounts import Account
 from finagentos.domain.periods import FiscalCalendar, Period
-from finagentos.domain.serialization import canonical_json, canonical_json_bytes, sha256_hexdigest
+from finagentos.domain.serialization import (
+    canonical_json,
+    canonical_json_bytes,
+    canonical_json_string,
+    sha256_hexdigest,
+)
 
 __all__ = ["WorkspaceWriter", "import_row_id"]
 
@@ -42,6 +47,11 @@ _INT64_MIN: Final[int] = -(2**63)
 _INT64_MAX: Final[int] = 2**63 - 1
 
 _ROW_ID_LENGTH: Final[int] = 16
+
+#: Rows accumulated before one batched executemany flush (bounds the
+#: parameter-list memory while preserving row order and one change-log
+#: entry per row).
+_INSERT_BATCH_ROWS: Final[int] = 10_000
 
 #: One pending import row: ``(row_id, account_id, period_id, currency,``
 #: ``amount_minor, dimension_json, raw_json, row_status, reason_codes)``.
@@ -75,6 +85,36 @@ def _check_minor_units(amount_minor: int) -> int:
     if not _INT64_MIN <= amount_minor <= _INT64_MAX:
         raise AmountOverflowError(f"amount {amount_minor} does not fit the 64-bit minor-unit range")
     return amount_minor
+
+
+def _is_primitive_text_value(value: object) -> bool:
+    """Whether a payload value serialises identically under the fast path."""
+    if value is None or isinstance(value, str):
+        return True
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(isinstance(item, str) for item in value)
+    return False
+
+
+def _primitive_text_value(value: object) -> str:
+    """Return the canonical JSON text of a primitive payload value."""
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return canonical_json_string(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(canonical_json_string(item) for item in value) + "]"
+    raise AssertionError("unreachable: _is_primitive_text_value guarantees the shape")
 
 
 class WorkspaceWriter:
@@ -265,57 +305,111 @@ class WorkspaceWriter:
         actor: str,
         now: str,
     ) -> list[str]:
-        """Insert import rows; each carries its stable content-derived id."""
+        """Insert import rows; each carries its stable content-derived id.
+
+        The per-row canonical texts (the stable-id payload, the reason-code
+        array and the change-log payload) are assembled directly from their
+        known shapes with the shared escaping rule
+        (:func:`~finagentos.domain.serialization.canonical_json_string`),
+        which is byte-for-byte identical to the generic canonicaliser; any
+        unexpected value shape falls back to it.  The inserts run as two
+        batched statements inside the same transaction, preserving one
+        change-log entry per row in row order.
+        """
         inserted: list[str] = []
-        with self.transaction():
-            for row_index, row in enumerate(rows):
-                (
-                    row_id,
-                    account_id,
-                    period_id,
-                    currency,
-                    amount_minor,
-                    dimension_json,
-                    raw_json,
-                    row_status,
-                    reason_codes,
-                ) = row
-                amount_minor = _check_minor_units(amount_minor)
-                row_json = canonical_json(
-                    {
-                        "account_id": account_id,
-                        "amount_minor": amount_minor,
-                        "currency": currency,
-                        "period_id": period_id,
-                        "raw": raw_json,
-                        "row_id": row_id,
-                    }
-                )
-                stable_id = import_row_id(source_sha256, row_index, row_json)
-                self._execute(
+        row_params: list[tuple[object, ...]] = []
+        log_params: list[tuple[object, ...]] = []
+
+        def flush_params() -> None:
+            if not row_params:
+                return
+            try:
+                self._connection.executemany(
                     "INSERT INTO import_row (id, batch_id, row_id, account_id, "
                     "period_id, amount_minor, currency, dimension_json, raw_json, "
                     "row_status, reason_codes_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        stable_id,
-                        batch_id,
-                        row_id,
-                        account_id,
-                        period_id,
-                        amount_minor,
-                        currency,
-                        dimension_json,
-                        raw_json,
-                        row_status,
-                        canonical_json(reason_codes),
-                    ),
-                    actor=actor,
-                    now=now,
-                    operation="append_import_row",
-                    entity="import_row",
-                    entity_ids=[stable_id],
+                    row_params,
                 )
-                inserted.append(stable_id)
+                self._connection.executemany(
+                    "INSERT INTO change_log (actor, ts, operation, entity, "
+                    "entity_ids_json, payload_digest) VALUES (?, ?, ?, ?, ?, ?)",
+                    log_params,
+                )
+            except sqlite3.IntegrityError as error:
+                raise ConstraintViolationError(f"write rejected: {error}") from error
+            row_params.clear()
+            log_params.clear()
+
+        for row_index, row in enumerate(rows):
+            (
+                row_id,
+                account_id,
+                period_id,
+                currency,
+                amount_minor,
+                dimension_json,
+                raw_json,
+                row_status,
+                reason_codes,
+            ) = row
+            amount_minor = _check_minor_units(amount_minor)
+            reasons_text = canonical_json(reason_codes) if reason_codes else "[]"
+            row_json = (
+                f'{{"account_id":{canonical_json_string(account_id)},'
+                f'"amount_minor":{amount_minor},'
+                f'"currency":{canonical_json_string(currency)},'
+                f'"period_id":{canonical_json_string(period_id)},'
+                f'"raw":{canonical_json_string(raw_json)},'
+                f'"row_id":{canonical_json_string(row_id)}}}'
+            )
+            stable_id = import_row_id(source_sha256, row_index, row_json)
+            row_params.append(
+                (
+                    stable_id,
+                    batch_id,
+                    row_id,
+                    account_id,
+                    period_id,
+                    amount_minor,
+                    currency,
+                    dimension_json,
+                    raw_json,
+                    row_status,
+                    reasons_text,
+                ),
+            )
+            payload_digest = self._change_log_digest(
+                operation="append_import_row",
+                entity="import_row",
+                entity_ids=[stable_id],
+                values=[
+                    stable_id,
+                    batch_id,
+                    row_id,
+                    account_id,
+                    period_id,
+                    amount_minor,
+                    currency,
+                    dimension_json,
+                    raw_json,
+                    row_status,
+                    reasons_text,
+                ],
+            )
+            log_params.append(
+                (
+                    actor,
+                    now,
+                    "append_import_row",
+                    "import_row",
+                    f"[{canonical_json_string(stable_id)}]",
+                    payload_digest,
+                )
+            )
+            inserted.append(stable_id)
+            if len(row_params) >= _INSERT_BATCH_ROWS:
+                flush_params()
+        flush_params()
         return inserted
 
     def add_driver_assumption(
@@ -464,6 +558,46 @@ class WorkspaceWriter:
         ).fetchall()
 
     # -- internals ---------------------------------------------------------
+
+    def _change_log_digest(
+        self,
+        *,
+        operation: str,
+        entity: str,
+        entity_ids: list[str],
+        values: list[object],
+    ) -> str:
+        """Return the SHA-256 of the canonical JSON of one written payload.
+
+        The payload is the same object the generic canonicaliser would
+        serialise (``entity``, ``entity_ids``, ``operation``, ``values``);
+        when every value is a plain primitive or a one-level list of strings
+        the text is assembled directly with the shared escaping rule, which
+        is byte-for-byte identical and avoids re-entering the generic
+        canonicaliser per row.
+        """
+        if all(_is_primitive_text_value(value) for value in values) and all(
+            isinstance(entity_id, str) for entity_id in entity_ids
+        ):
+            ids_text = ",".join(canonical_json_string(entity_id) for entity_id in entity_ids)
+            values_text = ",".join(_primitive_text_value(value) for value in values)
+            payload = (
+                f'{{"entity":{canonical_json_string(entity)},'
+                f'"entity_ids":[{ids_text}],'
+                f'"operation":{canonical_json_string(operation)},'
+                f'"values":[{values_text}]}}'
+            )
+            return sha256_hexdigest(payload.encode("utf-8"))
+        return sha256_hexdigest(
+            canonical_json_bytes(
+                {
+                    "entity": entity,
+                    "entity_ids": entity_ids,
+                    "operation": operation,
+                    "values": values,
+                }
+            )
+        )
 
     def _execute(
         self,

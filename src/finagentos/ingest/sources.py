@@ -25,7 +25,7 @@ import posixpath
 import zipfile
 from collections.abc import Iterator, Sequence
 from decimal import Decimal, InvalidOperation
-from typing import Final
+from typing import Final, cast
 from xml.etree import ElementTree as ElementTree
 
 from finagentos.ingest.errors import (
@@ -119,17 +119,33 @@ def read_csv_rows(data: bytes, mapping: MappingSpec) -> Iterator[SourceRow]:
             f"source snapshot does not decode as {mapping.encoding}: {error}"
         ) from error
     handle = io.StringIO(text, newline="")
-    reader = csv.DictReader(handle, delimiter=mapping.delimiter)
-    if reader.fieldnames is None:
+    reader = csv.reader(handle, delimiter=mapping.delimiter)
+    fieldnames = next(reader, None)
+    if fieldnames is None:
         raise SourceFileError("source snapshot holds no header row")
-    _check_header(reader.fieldnames, required)
-    available = {name.strip() for name in reader.fieldnames}
+    _check_header(fieldnames, required)
+    available = {name.strip() for name in fieldnames}
     extract = [name for name in mapped if name in available]
-    for index, record in enumerate(reader, start=1):
-        if index > MAX_ROWS:
+    # Same per-row semantics as csv.DictReader: header-name lookups (last
+    # duplicate header wins), extra trailing fields ignored, missing fields
+    # read as ``None``, blank rows (``[]``) skipped without consuming a
+    # row index, a row of one empty field kept.
+    positions: dict[str, int] = {}
+    for position, name in enumerate(fieldnames):
+        positions[name] = position
+    indices = [(name, positions[name]) for name in extract]
+    row_index = 0
+    for record in reader:
+        if record == []:
+            continue
+        row_index += 1
+        if row_index > MAX_ROWS:
             raise LimitsExceededError(f"source snapshot exceeds the {MAX_ROWS}-row limit")
-        cells = {key: record[key] for key in extract}
-        yield SourceRow(row_index=index, worksheet=None, cells=cells)
+        cells: dict[str, str | None] = {
+            name: (record[position] if position < len(record) else None)
+            for name, position in indices
+        }
+        yield SourceRow(row_index=row_index, worksheet=None, cells=cast("dict[str, str]", cells))
 
 
 def read_xlsx_rows(data: bytes, mapping: MappingSpec) -> Iterator[SourceRow]:

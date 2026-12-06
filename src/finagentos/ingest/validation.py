@@ -86,6 +86,7 @@ class ParsedRow:
     currency_text: str
     description: str | None
     findings: tuple[Finding, ...]
+    monthly_key: str | None = None
 
     @property
     def blocked(self) -> bool:
@@ -247,8 +248,9 @@ def normalize_row(
         )
         amount = MISSING
 
+    monthly_key: str | None = None
     try:
-        parse_period_text(period_text, period_format=mapping.period_format)
+        period = parse_period_text(period_text, period_format=mapping.period_format)
     except ValueError as error:
         findings.append(
             Finding(
@@ -259,6 +261,9 @@ def normalize_row(
                 message=str(error),
             )
         )
+    else:
+        if mapping.period_format == "YYYY-MM" and not isinstance(period, Missing):
+            monthly_key = period.key
 
     return ParsedRow(
         source=source,
@@ -269,6 +274,7 @@ def normalize_row(
         currency_text=currency_text,
         description=description,
         findings=tuple(findings),
+        monthly_key=monthly_key,
     )
 
 
@@ -293,6 +299,7 @@ def validate_rows(
     """
     outcomes: list[RowOutcome] = []
     seen_row_ids: dict[str, int] = {}
+    period_keys: list[str | None] = []
     for parsed_row in parsed:
         findings = list(parsed_row.findings)
         row_id = parsed_row.row_id
@@ -333,7 +340,8 @@ def validate_rows(
                 )
             )
 
-        period_key = _row_period_key(parsed_row)
+        period_key = parsed_row.monthly_key
+        period_keys.append(period_key)
         if period_key is not None and period_key not in facts.period_ids:
             findings.append(
                 Finding(
@@ -372,7 +380,7 @@ def validate_rows(
             )
         )
 
-    outcomes = _apply_materiality_warnings(outcomes, medians)
+    outcomes = _apply_materiality_warnings(outcomes, medians, period_keys)
     return [
         outcome.replace(status="warning")
         if outcome.status == "accepted" and any(not f.blocking for f in outcome.findings)
@@ -381,25 +389,10 @@ def validate_rows(
     ]
 
 
-def _row_period_key(parsed_row: ParsedRow) -> str | None:
-    """Return the workspace period key of a normalised row.
-
-    A monthly mapping yields its ``YYYY-MM`` key directly.  An annual
-    budget row has no single month; phasing (``equal_split``) expands it
-    into twelve monthly rows later, and each expanded month is checked
-    against the horizon there.
-    """
-    try:
-        period = parse_period_text(parsed_row.period_text, period_format="YYYY-MM")
-    except ValueError:
-        return None
-    if isinstance(period, Missing):
-        return None
-    return period.key
-
-
 def _apply_materiality_warnings(
-    outcomes: list[RowOutcome], medians: MedianProvider | None
+    outcomes: list[RowOutcome],
+    medians: MedianProvider | None,
+    period_keys: list[str | None],
 ) -> list[RowOutcome]:
     """Warn when an accepted amount exceeds 10x the trailing median (AC-2.5).
 
@@ -408,15 +401,17 @@ def _apply_materiality_warnings(
     being imported, which would introduce look-ahead bias.  With
     insufficient history (fewer than :data:`MIN_MEDIAN_SAMPLE` amounts in
     the window) or a zero median the check is skipped rather than guessed.
+
+    ``period_keys`` carries the monthly period key of each outcome, parsed
+    once by :func:`validate_rows` (``None`` for annual rows).
     """
     provider = medians if medians is not None else NO_HISTORY
     result: list[RowOutcome] = []
-    for outcome in outcomes:
+    for outcome, period_key in zip(outcomes, period_keys, strict=True):
         if outcome.amount_minor is None or outcome.status != "accepted":
             result.append(outcome)
             continue
         code = outcome.row.account_text.strip()
-        period_key = _row_period_key(outcome.row)
         if period_key is None:
             result.append(outcome)  # annual rows: the expanded months are checked after phasing
             continue

@@ -311,3 +311,34 @@ def test_european_csv_import(tmp_path: Path, demo_workspace: WorkspaceBundle) ->
     assert outcome.rows_written == 2
     by_row = {row.row_id: row.amount_minor for row in reader.import_rows("B1")}
     assert by_row == {"row-1": 120000, "row-2": 45000}
+
+
+def test_source_size_limit_bounds_the_read_operation(
+    tmp_path: Path, demo_workspace: WorkspaceBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source over the byte limit is refused without reading it all (PRD §9.3).
+
+    A sparse file is created one byte over the (monkeypatched) limit: the
+    stat check refuses it before any read.  The stream read itself is capped
+    at ``MAX_SOURCE_BYTES + 1`` bytes by construction
+    (:func:`finagentos.ingest.pipeline._read_source_bytes`), so a file that
+    grows between the stat and the read cannot cause an unbounded allocation.
+    """
+    from finagentos.ingest import pipeline as pipeline_module
+    from finagentos.ingest.errors import LimitsExceededError
+
+    limit = 1024
+    monkeypatch.setattr(pipeline_module, "MAX_SOURCE_BYTES", limit)
+    oversized = tmp_path / "oversized.csv"
+    with oversized.open("wb") as handle:
+        handle.seek(limit)  # sparse file: size limit + 1, allocation-free on NTFS
+        handle.write(b"\0")
+    _, reader, writer = demo_workspace
+    mapping = load_mapping(MAPPINGS_DIR / "actuals_csv_1.0.0.json")
+    with pytest.raises(LimitsExceededError):
+        import_source(reader, writer, oversized, mapping, batch_id="B1", actor=ACTOR, now=NOW)
+
+    # A file exactly at the limit is read once, byte for byte.
+    at_limit = tmp_path / "at_limit.csv"
+    at_limit.write_bytes(b"a" * limit)
+    assert pipeline_module._read_source_bytes(at_limit) == b"a" * limit

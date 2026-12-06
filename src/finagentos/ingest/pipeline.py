@@ -34,7 +34,7 @@ from finagentos.data.errors import DuplicateImportError
 from finagentos.data.reader import WorkspaceReader
 from finagentos.data.records import ImportBatchRecord
 from finagentos.data.writer import ImportRowInput, WorkspaceWriter
-from finagentos.domain.serialization import canonical_json
+from finagentos.domain.serialization import canonical_json, canonical_json_string
 from finagentos.ingest.errors import LimitsExceededError, UnsafeWorkbookError
 from finagentos.ingest.limits import MAX_SOURCE_BYTES
 from finagentos.ingest.mapping import MappingSpec
@@ -53,6 +53,10 @@ from finagentos.ingest.validation import (
 __all__ = ["ImportOutcome", "import_source"]
 
 _WRITE_STATUSES: Final[frozenset[str]] = frozenset({"accepted", "warning"})
+
+#: Size of one chunk read from the source file (the whole read is still
+#: bounded by ``MAX_SOURCE_BYTES``; chunks keep the buffer small).
+_READ_CHUNK_BYTES: Final[int] = 1024 * 1024
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -203,20 +207,27 @@ def import_source(
 
 
 def _row_input(outcome: RowOutcome, mapping: MappingSpec, facts: WorkspaceFacts) -> ImportRowInput:
-    """Build one pending import row for the storage writer."""
+    """Build one pending import row for the storage writer.
+
+    The ``dimensions`` and ``raw_payload`` canonical JSON texts are assembled
+    directly from their known shapes instead of re-entering the generic
+    canonicaliser: both hold only strings, an integer and ``None``, and the
+    result is byte-for-byte identical to :func:`canonical_json` (the
+    escaping rule is shared, so the equivalence is by construction).  Any
+    unexpected value type falls back to the generic canonicaliser.
+    """
     row = outcome.row
     account_id = facts.account_ids[row.account_text.strip()]
-    raw_payload: dict[str, object] = {
-        "row_index": row.source.row_index,
-        "worksheet": row.source.worksheet,
-        "cells": dict(row.source.cells),
-        "amount_text": row.source.cells.get(mapping.columns.amount, ""),
-        "period_format": mapping.period_format,
-        "sign_convention": mapping.sign_convention,
-    }
-    dimensions: dict[str, object] = {}
-    if row.description is not None:
-        dimensions["description"] = row.description
+    cells = row.source.cells
+    amount_text = cells.get(mapping.columns.amount, "")
+    worksheet = row.source.worksheet
+    raw_payload_text = _raw_payload_text(
+        row.source.row_index, worksheet, cells, amount_text, mapping
+    )
+    description = row.description
+    dimensions_text = (
+        "{}" if description is None else f'{{"description":{canonical_json_string(description)}}}'
+    )
     reasons = [finding.reason.value for finding in outcome.findings]
     value: ImportRowInput = (
         row.row_id,
@@ -224,12 +235,51 @@ def _row_input(outcome: RowOutcome, mapping: MappingSpec, facts: WorkspaceFacts)
         row.period_text,
         facts.currency.code,
         outcome.amount_minor if outcome.amount_minor is not None else 0,
-        canonical_json(dimensions),
-        canonical_json(raw_payload),
+        dimensions_text,
+        raw_payload_text,
         outcome.status,
         reasons,
     )
     return value
+
+
+def _raw_payload_text(
+    row_index: int,
+    worksheet: str | None,
+    cells: dict[str, str],
+    amount_text: str,
+    mapping: MappingSpec,
+) -> str:
+    """Return the canonical JSON text of a row's raw payload.
+
+    The payload's keys are fixed and emitted in canonical (code-point)
+    order; the cell mapping is sorted the same way :func:`canonical_json`
+    sorts object keys.  If any cell value is not a plain string the shape
+    assumption fails and the generic canonicaliser is used instead.
+    """
+    if all(isinstance(value, str) for value in cells.values()):
+        cell_items = ",".join(
+            f"{canonical_json_string(key)}:{canonical_json_string(value)}"
+            for key, value in sorted(cells.items())
+        )
+        worksheet_text = "null" if worksheet is None else canonical_json_string(worksheet)
+        return (
+            f'{{"amount_text":{canonical_json_string(amount_text)},'
+            f'"cells":{{{cell_items}}},'
+            f'"period_format":{canonical_json_string(mapping.period_format)},'
+            f'"row_index":{row_index},'
+            f'"sign_convention":{canonical_json_string(mapping.sign_convention)},'
+            f'"worksheet":{worksheet_text}}}'
+        )
+    raw_payload: dict[str, object] = {
+        "row_index": row_index,
+        "worksheet": worksheet,
+        "cells": dict(cells),
+        "amount_text": amount_text,
+        "period_format": mapping.period_format,
+        "sign_convention": mapping.sign_convention,
+    }
+    return canonical_json(raw_payload)
 
 
 def _annual_year(outcome: RowOutcome) -> int:
@@ -324,16 +374,29 @@ def _workspace_facts(reader: WorkspaceReader) -> WorkspaceFacts:
 def _read_source_bytes(path: Path) -> bytes:
     """Read the source file once into a bounded immutable byte snapshot.
 
-    The size is bounded by :data:`MAX_SOURCE_BYTES` both before and after
-    the read, so a file grown between the stat and the read cannot slip
-    past the limit.
+    The read operation itself is bounded: the stream is read with a cap of
+    ``MAX_SOURCE_BYTES + 1`` bytes, so even a file that grows between the
+    stat and the read — or a file whose size was misreported — cannot cause
+    more than that many bytes to be read or held.  A file larger than the
+    limit is refused either before or after the bounded read.
     """
     size = path.stat().st_size
     if size > MAX_SOURCE_BYTES:
         raise LimitsExceededError(
             f"source file {path} is {size} bytes; the limit is {MAX_SOURCE_BYTES}"
         )
-    data = path.read_bytes()
+    # Chunked so the read never allocates a buffer the size of the limit
+    # (``read(n)`` pre-allocates n bytes before the file's true size is known).
+    chunks: list[bytes] = []
+    remaining = MAX_SOURCE_BYTES + 1
+    with path.open("rb") as handle:
+        while remaining > 0:
+            chunk = handle.read(min(_READ_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    data = b"".join(chunks)
     if len(data) > MAX_SOURCE_BYTES:
         raise LimitsExceededError(
             f"source file {path} grew to {len(data)} bytes; the limit is {MAX_SOURCE_BYTES}"

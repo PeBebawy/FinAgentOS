@@ -50,6 +50,7 @@ def phase_annual_row(outcome: RowOutcome, *, year: int) -> list[RowOutcome]:
             currency_text=row.currency_text,
             description=row.description,
             findings=row.findings,
+            monthly_key=f"{year:04d}-{month:02d}",
         )
         results.append(
             RowOutcome(

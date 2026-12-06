@@ -24,6 +24,7 @@ from __future__ import annotations
 import decimal
 import hashlib
 import json
+from json.encoder import encode_basestring as _escape
 from typing import Final
 
 from finagentos.domain.canonical import canonical_decimal
@@ -32,6 +33,7 @@ from finagentos.domain.errors import InvalidAmountError
 __all__ = [
     "canonical_json",
     "canonical_json_bytes",
+    "canonical_json_string",
     "sha256_digest",
     "sha256_hexdigest",
 ]
@@ -40,6 +42,17 @@ __all__ = [
 _KEY_SEPARATOR: Final[str] = ":"
 #: Separator between items in the canonical JSON form.
 _ITEM_SEPARATOR: Final[str] = ","
+
+
+def canonical_json_string(text: str) -> str:
+    """Return the canonical JSON string literal of ``text``.
+
+    This is exactly :func:`canonical_json` applied to a bare string: the
+    same escaping rules, byte for byte.  Callers that assemble a canonical
+    object from known-shaped, already-canonical parts use it so the escaping
+    rule lives in one place only.
+    """
+    return _escape(text)
 
 
 def _canonicalize(value: object) -> object:

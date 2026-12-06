@@ -97,3 +97,36 @@ def test_canonical_json_is_idempotent(value: object) -> None:
     """Canonicalising an already canonical document changes nothing."""
     once = canonical_json(value)
     assert canonical_json(json.loads(once)) == once
+
+
+@given(
+    st.recursive(
+        st.one_of(
+            st.none(),
+            st.booleans(),
+            st.integers(min_value=-(10**12), max_value=10**12),
+            st.text(max_size=20),
+        ),
+        lambda children: st.one_of(
+            st.lists(children, max_size=5),
+            st.dictionaries(st.text(min_size=1, max_size=8), children, max_size=5),
+        ),
+        max_leaves=15,
+    )
+)
+def test_canonical_json_matches_the_stdlib_encoder(value: object) -> None:
+    """The canonical text equals the stdlib encoder's sorted-keys output.
+
+    Independent oracle: ``json.dumps`` with the same settings must produce
+    byte-identical text for every value the canonicaliser accepts, so the
+    hand-assembled canonical texts used by the import pipeline and the
+    change log cannot drift from the documented canonical form (NFR-13).
+    """
+    expected = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    assert canonical_json(value) == expected
