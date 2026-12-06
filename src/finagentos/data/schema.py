@@ -1,0 +1,325 @@
+"""SQLite schema and hand-rolled migrations.
+
+The schema is small and hand-written SQL is auditable (ARCHITECTURE.md §3),
+so no ORM or migration framework is used: migrations are an ordered tuple of
+SQL scripts, each identified by a version and the SHA-256 of its SQL.
+
+Invariants:
+
+* the applied version and checksums are recorded in ``schema_migrations``;
+  a database whose recorded checksum differs from the code's SQL is refused
+  with :class:`~finagentos.data.errors.SchemaVersionError`, because two
+  databases with the same version number must behave identically;
+* a database newer than the code is refused, never silently downgraded;
+* money is stored as ``INTEGER`` minor units and unrounded computed values
+  as ``TEXT`` canonical decimal strings — **no ``REAL``/``FLOAT`` column
+  may exist** (AGENTS.md rule 7), enforced by :func:`assert_no_real_columns`.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Final
+
+from finagentos.data.errors import SchemaVersionError
+from finagentos.domain.serialization import sha256_hexdigest
+
+__all__ = [
+    "CURRENT_SCHEMA_VERSION",
+    "MIGRATIONS",
+    "apply_migrations",
+    "assert_no_real_columns",
+    "migration_checksum",
+    "read_schema_version",
+]
+
+#: The schema version this code knows how to read and write.
+CURRENT_SCHEMA_VERSION: Final[int] = 1
+
+_MIGRATION_1: Final[str] = """
+CREATE TABLE schema_migrations (
+    version    INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL,
+    checksum   TEXT NOT NULL
+);
+
+CREATE TABLE workspace (
+    name                    TEXT    NOT NULL,
+    currency                TEXT    NOT NULL,
+    currency_exponent       INTEGER NOT NULL,
+    fiscal_year_start_month INTEGER NOT NULL,
+    model_version           TEXT    NOT NULL,
+    created_at              TEXT    NOT NULL
+);
+
+CREATE TABLE account (
+    id               TEXT PRIMARY KEY,
+    code             TEXT NOT NULL UNIQUE,
+    name             TEXT NOT NULL,
+    type             TEXT NOT NULL,
+    category         TEXT,
+    sign_rule        TEXT NOT NULL,
+    ordinal          INTEGER NOT NULL,
+    derived          INTEGER NOT NULL,
+    parent_account_id TEXT REFERENCES account(id)
+);
+
+CREATE TABLE period (
+    id                TEXT PRIMARY KEY,
+    start_date        TEXT NOT NULL,
+    end_date          TEXT NOT NULL,
+    fiscal_year_label TEXT NOT NULL,
+    is_closed         INTEGER NOT NULL
+);
+
+CREATE TABLE import_batch (
+    id              TEXT PRIMARY KEY,
+    workspace_id    TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    source_path     TEXT NOT NULL,
+    source_sha256   TEXT NOT NULL,
+    format          TEXT NOT NULL,
+    mapping_version TEXT NOT NULL,
+    mapping_digest  TEXT NOT NULL,
+    row_count       INTEGER NOT NULL,
+    imported_at     TEXT NOT NULL,
+    status          TEXT NOT NULL
+);
+
+CREATE TABLE import_row (
+    id                TEXT PRIMARY KEY,
+    batch_id          TEXT NOT NULL REFERENCES import_batch(id),
+    row_id            TEXT NOT NULL,
+    account_id        TEXT NOT NULL REFERENCES account(id),
+    period_id         TEXT NOT NULL REFERENCES period(id),
+    amount_minor      INTEGER NOT NULL,
+    currency          TEXT NOT NULL,
+    dimension_json    TEXT NOT NULL,
+    raw_json          TEXT NOT NULL,
+    row_status        TEXT NOT NULL,
+    reason_codes_json TEXT NOT NULL
+);
+
+CREATE TABLE driver_assumption (
+    id             TEXT PRIMARY KEY,
+    account_id     TEXT NOT NULL REFERENCES account(id),
+    period_scope   TEXT NOT NULL,
+    driver_key     TEXT NOT NULL,
+    quantity_text  TEXT NOT NULL,
+    rate_minor     INTEGER,
+    unit           TEXT,
+    effective_from TEXT NOT NULL
+);
+
+CREATE TABLE model_snapshot (
+    id                  TEXT PRIMARY KEY,
+    workspace_id        TEXT NOT NULL,
+    model_version       TEXT NOT NULL,
+    schema_versions_json TEXT NOT NULL,
+    input_digest        TEXT NOT NULL,
+    mapping_digest      TEXT NOT NULL,
+    state_digest        TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    manifest_json       TEXT NOT NULL
+);
+
+CREATE TABLE model_cell (
+    snapshot_id      TEXT NOT NULL REFERENCES model_snapshot(id),
+    cell_key         TEXT NOT NULL,
+    metric_identity  TEXT NOT NULL,
+    account_id       TEXT REFERENCES account(id),
+    period_id        TEXT REFERENCES period(id),
+    currency         TEXT NOT NULL,
+    unit_kind        TEXT NOT NULL,
+    unit_scale       INTEGER NOT NULL,
+    comparison_basis TEXT NOT NULL,
+    direction        TEXT NOT NULL,
+    value_text       TEXT NOT NULL,
+    value_minor      INTEGER,
+    formula          TEXT,
+    lineage_json     TEXT NOT NULL,
+    ordinal          INTEGER NOT NULL,
+    PRIMARY KEY (snapshot_id, cell_key)
+);
+
+CREATE TABLE claim (
+    id                    TEXT PRIMARY KEY,
+    snapshot_id           TEXT NOT NULL REFERENCES model_snapshot(id),
+    claim_type            TEXT NOT NULL,
+    text                  TEXT NOT NULL,
+    typed_json            TEXT NOT NULL,
+    evidence_json         TEXT NOT NULL,
+    status                TEXT NOT NULL,
+    reason_code           TEXT,
+    model_id              TEXT,
+    prompt_version        TEXT,
+    fact_pack_digest      TEXT,
+    tool_registry_version TEXT,
+    created_at            TEXT NOT NULL
+);
+
+CREATE TABLE claim_review (
+    id         TEXT PRIMARY KEY,
+    claim_id   TEXT NOT NULL REFERENCES claim(id),
+    reviewer   TEXT NOT NULL,
+    decision   TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE agent_run (
+    id                    TEXT PRIMARY KEY,
+    question              TEXT NOT NULL,
+    model_id              TEXT,
+    prompt_version        TEXT,
+    tool_registry_version TEXT NOT NULL,
+    status                TEXT NOT NULL,
+    budget_json           TEXT NOT NULL,
+    used_json             TEXT NOT NULL,
+    started_at            TEXT,
+    finished_at           TEXT,
+    error_code            TEXT
+);
+
+CREATE TABLE agent_tool_call (
+    id             TEXT PRIMARY KEY,
+    run_id         TEXT NOT NULL REFERENCES agent_run(id),
+    seq            INTEGER NOT NULL,
+    tool           TEXT NOT NULL,
+    args_json      TEXT NOT NULL,
+    result_summary TEXT NOT NULL,
+    duration_ms    INTEGER,
+    outcome        TEXT NOT NULL,
+    violation_kind TEXT,
+    payload_bytes  INTEGER NOT NULL
+);
+
+CREATE TABLE prompt_record (
+    id              TEXT PRIMARY KEY,
+    run_id          TEXT REFERENCES agent_run(id),
+    model_id        TEXT,
+    prompt_version  TEXT,
+    prompt_text     TEXT NOT NULL,
+    response_text   TEXT NOT NULL,
+    secret_redacted INTEGER NOT NULL,
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE change_log (
+    seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor            TEXT NOT NULL,
+    ts               TEXT NOT NULL,
+    operation        TEXT NOT NULL,
+    entity           TEXT NOT NULL,
+    entity_ids_json  TEXT NOT NULL,
+    payload_digest   TEXT NOT NULL
+);
+
+CREATE TRIGGER change_log_no_update
+BEFORE UPDATE ON change_log
+BEGIN
+    SELECT RAISE(ABORT, 'change log is append-only');
+END;
+
+CREATE TRIGGER change_log_no_delete
+BEFORE DELETE ON change_log
+BEGIN
+    SELECT RAISE(ABORT, 'change log is append-only');
+END;
+"""
+
+#: Ordered migrations.  Each entry is ``(version, sql)``; the checksum of the
+#: SQL is recorded and re-verified on every open.
+MIGRATIONS: Final[tuple[tuple[int, str], ...]] = ((1, _MIGRATION_1),)
+
+
+def migration_checksum(sql: str) -> str:
+    """Return the SHA-256 hex digest of a migration's SQL text."""
+    return sha256_hexdigest(sql.encode("utf-8"))
+
+
+def read_schema_version(connection: sqlite3.Connection) -> int:
+    """Return the applied schema version, or ``0`` for a fresh database."""
+    has_table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone()
+    if has_table is None:
+        return 0
+    row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+    if row is None or row[0] is None:
+        raise SchemaVersionError("schema_migrations holds no applied version")
+    version = row[0]
+    if not isinstance(version, int):
+        raise SchemaVersionError(f"schema version is not an integer: {version!r}")
+    return version
+
+
+def apply_migrations(
+    connection: sqlite3.Connection,
+    *,
+    applied_at: str,
+) -> None:
+    """Apply every pending migration inside one transaction.
+
+    Args:
+        connection: the SQLite connection to migrate.
+        applied_at: the recorded timestamp; injected by the caller so the
+            migrations remain deterministic in tests.
+
+    Raises:
+        SchemaVersionError: the database is newer than the code, or a stored
+            checksum does not match the SQL shipped in this version.
+    """
+    current = read_schema_version(connection)
+    if current > CURRENT_SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"workspace schema version {current} is newer than the supported "
+            f"version {CURRENT_SCHEMA_VERSION}"
+        )
+    for version, sql in MIGRATIONS:
+        if version <= current:
+            _verify_checksum(connection, version, sql)
+            continue
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.executescript(sql)
+            connection.execute(
+                "INSERT INTO schema_migrations (version, applied_at, checksum) VALUES (?, ?, ?)",
+                (version, applied_at, migration_checksum(sql)),
+            )
+            connection.commit()
+        except sqlite3.Error as error:
+            connection.rollback()
+            raise SchemaVersionError(f"migration {version} failed: {error}") from error
+
+
+def _verify_checksum(connection: sqlite3.Connection, version: int, sql: str) -> None:
+    row = connection.execute(
+        "SELECT checksum FROM schema_migrations WHERE version = ?", (version,)
+    ).fetchone()
+    if row is None:
+        raise SchemaVersionError(f"migration {version} is recorded without a checksum")
+    stored = row[0]
+    if stored != migration_checksum(sql):
+        raise SchemaVersionError(
+            f"migration {version} checksum mismatch: the SQL of an applied "
+            "migration changed in the code"
+        )
+
+
+def assert_no_real_columns(connection: sqlite3.Connection) -> None:
+    """Refuse any ``REAL``/``FLOAT``/``DOUBLE`` column in the schema.
+
+    Binary floating point is not allowed for financial values (AGENTS.md
+    rule 7); this walk over ``PRAGMA table_info`` turns the rule into a test.
+    """
+    tables = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    for (table,) in tables:
+        for column in connection.execute(f'PRAGMA table_info("{table}")'):
+            column_type = str(column[2]).upper()
+            if column_type in {"REAL", "FLOAT", "DOUBLE"}:
+                raise SchemaVersionError(
+                    f"table {table} declares binary-float column {column[1]!r}"
+                )

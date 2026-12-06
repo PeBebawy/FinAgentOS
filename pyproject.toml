@@ -89,7 +89,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D100", "D101", "D102", "D103", "D104", "ANN401"]
+"tests/**" = [
+  "D100", "D101", "D102", "D103", "D104", "ANN001", "ANN201", "ANN202", "ANN003",
+]
 "src/finagentos/__init__.py" = ["D104"]
 
 [tool.ruff.lint.pydocstyle]
