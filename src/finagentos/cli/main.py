@@ -1,0 +1,1137 @@
+"""The ``finagentos`` command-line application (B8).
+
+Uses only the Python standard library (``argparse``) so the financial core
+needs no extra CLI dependency.  Every command is non-interactive, accepts
+``--format json`` and maps failures onto the documented exit codes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import sys
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+from finagentos import __version__
+from finagentos.app.chart import load_chart, register_chart
+from finagentos.app.compute import compute_period
+from finagentos.app.errors import (
+    EXIT_USAGE,
+    AppError,
+    UsageError,
+    ValidationFailure,
+)
+from finagentos.app.money_input import parse_money
+from finagentos.app.recompute import RecomputeStatus, recompute_snapshot
+from finagentos.data.errors import DataError
+from finagentos.data.reader import WorkspaceReader
+from finagentos.data.schema import CURRENT_SCHEMA_VERSION, read_schema_version
+from finagentos.data.workspace import Workspace, create_workspace, open_workspace
+from finagentos.data.writer import WorkspaceWriter
+from finagentos.demo import run_demo
+from finagentos.domain.canonical import canonical_decimal
+from finagentos.domain.errors import DomainError
+from finagentos.domain.money import Money
+from finagentos.ingest.errors import IngestError
+from finagentos.ingest.mapping import load_mapping
+from finagentos.ingest.pipeline import import_source
+from finagentos.kernel.contributions import contributions, drill_through
+from finagentos.kernel.decomposition import decompose
+from finagentos.kernel.errors import KernelError
+from finagentos.kernel.pnl import PnlStatement, pnl_lines
+from finagentos.kernel.snapshot import Snapshot, snapshot_from_reader
+from finagentos.kernel.variance import VarianceLine, variance_lines
+from finagentos.report import (
+    build_management_report,
+    data_quality_from_reader,
+    render_claim_ledger_csv,
+    render_data_quality_csv,
+    render_html,
+    render_markdown,
+    render_variance_csv,
+)
+from finagentos.report.errors import ReportError
+from finagentos.report.formatting import format_money, format_percentage
+from finagentos.report.model import ManagementReport
+from finagentos.verify.claims import FinancialClaim, parse_claim
+from finagentos.verify.errors import VerificationError
+from finagentos.verify.fact_pack_builder import fact_pack_from_snapshot
+from finagentos.verify.ledger import ClaimLedger
+from finagentos.verify.review import ReviewDecision
+from finagentos.verify.verifier import (
+    ClaimStatus,
+    verify_claim_payloads_authenticated,
+)
+
+__all__ = ["main"]
+
+SCHEMA_VERSION: Final[str] = "1.0.0"
+REGISTRY_VERSION: Final[str] = "1.0.0"
+_HASH_CHUNK: Final[int] = 1024 * 1024
+
+
+class _Parser(argparse.ArgumentParser):
+    """Parser that raises a usage error with the documented exit code."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        """Report a usage error instead of exiting with status 2."""
+        raise UsageError(message)
+
+
+def _workspace_path(args: argparse.Namespace) -> Path:
+    """Return the workspace path from the flag or the documented env var."""
+    raw = getattr(args, "workspace", None) or os.environ.get("FINAGENTOS_WORKSPACE")
+    if not raw:
+        raise UsageError(
+            "a workspace is required: pass --workspace PATH or set FINAGENTOS_WORKSPACE"
+        )
+    path = Path(raw).expanduser()
+    if not path.exists():
+        raise UsageError(f"workspace {path} does not exist")
+    if not path.is_dir():
+        raise UsageError(f"workspace path {path} is not a directory")
+    return path
+
+
+@contextlib.contextmanager
+def _open(args: argparse.Namespace) -> Iterator[Workspace]:
+    """Open the selected workspace and always close it."""
+    workspace = open_workspace(_workspace_path(args))
+    try:
+        yield workspace
+    finally:
+        workspace.close()
+
+
+def _selection(args: argparse.Namespace) -> dict[str, str]:
+    """Return the explicit actual/budget batch selection."""
+    actual = getattr(args, "actual_batch", None)
+    budget = getattr(args, "budget_batch", None)
+    if not actual or not budget:
+        raise UsageError("select both datasets explicitly with --actual-batch and --budget-batch")
+    return {"actual": actual, "budget": budget}
+
+
+def _json_default(value: object) -> object:
+    """Serialise a value that json cannot encode directly."""
+    dynamic: Any = value
+    if hasattr(dynamic, "amount"):
+        return canonical_decimal(dynamic.amount)
+    if hasattr(dynamic, "value"):
+        return dynamic.value
+    return str(value)
+
+
+def _emit(args: argparse.Namespace, command: str, data: dict[str, Any], text: list[str]) -> None:
+    """Emit the JSON envelope or human-readable text."""
+    if args.format == "json":
+        envelope = {"schema_version": SCHEMA_VERSION, "command": command, "data": data}
+        print(json.dumps(envelope, sort_keys=True, default=_json_default))
+    else:
+        for line in text:
+            print(line)
+
+
+def _money(value: Money | None, exponent: int) -> str:
+    """Render a Money amount as a numeric string, or ``n/a``."""
+    return "n/a" if value is None else format_money(value.amount, exponent)
+
+
+def _file_sha256(path: Path) -> str:
+    """Return the SHA-256 of a file, read in bounded chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+# -- workspace -------------------------------------------------------------
+
+
+def _cmd_workspace_create(args: argparse.Namespace) -> int:
+    """Create a fresh workspace from a chart document."""
+    path = Path(args.path).expanduser().resolve()
+    if path.exists() and (not path.is_dir() or any(path.iterdir())):
+        raise ValidationFailure(
+            f"workspace path {path} already exists and is not empty",
+            code="E_WORKSPACE_EXISTS",
+        )
+    if path.exists():
+        path.rmdir()
+    chart = load_chart(Path(args.chart))
+    workspace = create_workspace(
+        path,
+        name=chart.name,
+        currency=chart.currency,
+        fiscal_year_start_month=chart.fiscal_year_start_month,
+        model_version=chart.model_version,
+        applied_at=args.now,
+    )
+    try:
+        register_chart(workspace, chart, actor=args.actor, now=args.now)
+        data = {
+            "path": str(path),
+            "name": chart.name,
+            "currency": chart.currency.code,
+            "model_version": chart.model_version,
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "accounts": len(chart.accounts),
+            "periods": [period.key for period in chart.periods],
+        }
+    finally:
+        workspace.close()
+    _emit(
+        args,
+        "workspace create",
+        data,
+        [
+            f"Workspace created at {path}",
+            f"Name: {chart.name}",
+            f"Currency: {chart.currency.code} | Model version: {chart.model_version}",
+            f"Accounts: {len(chart.accounts)} | Periods: {len(chart.periods)}",
+        ],
+    )
+    return 0
+
+
+def _cmd_workspace_list(args: argparse.Namespace) -> int:
+    """List workspace directories under a root."""
+    root = Path(args.root).expanduser()
+    found: list[str] = []
+    if root.is_dir():
+        for entry in sorted(root.iterdir()):
+            if entry.is_dir() and (entry / "workspace.db").exists():
+                found.append(str(entry.relative_to(root)))
+    _emit(
+        args,
+        "workspace list",
+        {"root": str(root), "workspaces": found},
+        [*found] if found else ["No workspaces found."],
+    )
+    return 0
+
+
+def _workspace_summary(workspace: Workspace) -> dict[str, Any]:
+    """Return the configuration and counts of an open workspace."""
+    reader = WorkspaceReader(workspace)
+    config = reader.workspace_config()
+    return {
+        "name": config.name,
+        "currency": config.currency.code,
+        "currency_exponent": config.currency.exponent,
+        "fiscal_year_start_month": config.fiscal_year_start_month,
+        "model_version": config.model_version,
+        "created_at": config.created_at,
+        "schema_version": read_schema_version(workspace.connection),
+        "accounts": [account.code for account in reader.accounts()],
+        "periods": [period.id for period in reader.periods()],
+        "batches": [
+            {"id": batch.id, "kind": batch.kind, "rows": batch.row_count}
+            for batch in reader.import_batches()
+        ],
+        "snapshots": [
+            {
+                "id": header.id,
+                "model_version": header.model_version,
+                "state_digest": header.state_digest,
+                "created_at": header.created_at,
+            }
+            for header in reader.snapshots()
+        ],
+    }
+
+
+def _cmd_workspace_show(args: argparse.Namespace) -> int:
+    """Show workspace configuration, datasets and snapshots."""
+    with _open(args) as workspace:
+        data = _workspace_summary(workspace)
+    _emit(
+        args,
+        "workspace show",
+        data,
+        [
+            f"Workspace: {data['name']} ({data['currency']})",
+            f"Model version: {data['model_version']} | Schema version: {data['schema_version']}",
+            f"Accounts: {len(data['accounts'])} | Periods: {len(data['periods'])}",
+            f"Import batches: {len(data['batches'])} | Snapshots: {len(data['snapshots'])}",
+            *[
+                f"  batch {batch['id']} ({batch['kind']}, {batch['rows']} rows)"
+                for batch in data["batches"]
+            ],
+            *[
+                f"  snapshot {snapshot['id']} ({snapshot['model_version']})"
+                for snapshot in data["snapshots"]
+            ],
+        ],
+    )
+    return 0
+
+
+def _cmd_workspace_validate(args: argparse.Namespace) -> int:
+    """Validate schema compatibility and every stored snapshot artefact."""
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        config = reader.workspace_config()
+        problems: list[str] = []
+        if read_schema_version(workspace.connection) != CURRENT_SCHEMA_VERSION:
+            problems.append("workspace schema version is not current")
+        if args.model_version is not None and config.model_version != args.model_version:
+            problems.append(
+                f"workspace model version {config.model_version!r} differs from "
+                f"the expected {args.model_version!r}"
+            )
+        checked = 0
+        for header in reader.snapshots():
+            checked += 1
+            try:
+                reader.verify_snapshot(header.id)
+            except DataError as error:
+                problems.append(f"snapshot {header.id}: {error}")
+        data = {
+            "ok": not problems,
+            "schema_version": read_schema_version(workspace.connection),
+            "model_version": config.model_version,
+            "snapshots_checked": checked,
+            "problems": problems,
+        }
+    _emit(
+        args,
+        "workspace validate",
+        data,
+        [("OK" if data["ok"] else "INVALID"), *problems],
+    )
+    return 0 if data["ok"] else 1
+
+
+# -- imports ---------------------------------------------------------------
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    """Import one CSV or XLSX source through the normal pipeline."""
+    expected = "actual" if args.command == "import actuals" else "budget"
+    mapping = load_mapping(Path(args.mapping))
+    if mapping.kind != expected:
+        raise UsageError(
+            f"mapping declares kind {mapping.kind!r} but the command imports {expected!r} data"
+        )
+    source = Path(args.file)
+    if not source.is_file():
+        raise UsageError(f"source file {source} does not exist")
+    sha = _file_sha256(source)
+    batch_id = args.batch_id or f"{expected}-{sha[:12]}"
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        writer = WorkspaceWriter(workspace)
+        outcome = import_source(
+            reader,
+            writer,
+            source,
+            mapping,
+            batch_id=batch_id,
+            actor=args.actor,
+            now=args.now,
+        )
+        summary = outcome.report.summary()
+        data = {
+            "batch_id": None if outcome.batch is None else outcome.batch.id,
+            "committed": outcome.committed,
+            "rows_written": outcome.rows_written,
+            "source_sha256": sha,
+            "mapping_digest": mapping.digest(),
+            "quality": {str(key): value for key, value in summary.items()},
+        }
+    lines = [
+        f"Batch: {data['batch_id'] or 'not committed'}",
+        f"Rows written: {data['rows_written']}",
+        f"Quality: {summary['accepted']} accepted, {summary['warning']} warning, "
+        f"{summary['blocked']} blocked of {summary['rows_read']} read",
+    ]
+    _emit(args, args.command, data, lines)
+    return 0 if outcome.committed else 1
+
+
+def _cmd_validate_batch(args: argparse.Namespace) -> int:
+    """Show the stored dispositions of one import batch."""
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        batch = reader.batch(args.batch)
+        if batch is None:
+            raise ValidationFailure(f"unknown import batch {args.batch!r}")
+        rows = reader.import_rows(batch.id)
+        data = {
+            "batch_id": batch.id,
+            "kind": batch.kind,
+            "source_sha256": batch.source_sha256,
+            "mapping_digest": batch.mapping_digest,
+            "rows": len(rows),
+            "accepted": sum(1 for row in rows if row.row_status == "accepted"),
+            "warning": sum(1 for row in rows if row.row_status == "warning"),
+            "blocked": sum(1 for row in rows if row.row_status == "blocked"),
+        }
+    _emit(
+        args,
+        "validate",
+        data,
+        [
+            f"Batch {data['batch_id']} ({data['kind']}): {data['rows']} stored rows",
+            f"Accepted {data['accepted']} | Warning {data['warning']} | Blocked {data['blocked']}",
+            f"Source SHA-256: {data['source_sha256']}",
+        ],
+    )
+    return 0
+
+
+# -- computation -----------------------------------------------------------
+
+
+def _cmd_compute(args: argparse.Namespace) -> int:
+    """Compute one period and persist its snapshot."""
+    with _open(args) as workspace:
+        computed = compute_period(
+            workspace,
+            period=args.period,
+            dataset_batches=_selection(args),
+            actor=args.actor,
+            now=args.now,
+            snapshot_id=args.snapshot_id,
+            actual_label=args.actual_label,
+            comparison_basis=args.comparison_basis,
+            contribution_account=args.contribution_account,
+        )
+    data = {
+        "snapshot_id": computed.snapshot_id,
+        "created": computed.created,
+        "state_digest": computed.storage_digest,
+        "kernel_digest": computed.kernel_digest,
+        "input_digest": computed.input_digest,
+        "model_version": computed.snapshot.model_version,
+        "cells": len(computed.cells),
+    }
+    _emit(
+        args,
+        "compute",
+        data,
+        [
+            f"Snapshot: {data['snapshot_id']} ({'created' if data['created'] else 'reused'})",
+            f"Cells: {data['cells']} | Model version: {data['model_version']}",
+            f"State digest: {data['state_digest']}",
+            f"Input digest: {data['input_digest']}",
+        ],
+    )
+    return 0
+
+
+def _statement(args: argparse.Namespace, workspace: Workspace) -> tuple[Snapshot, PnlStatement]:
+    """Build the kernel statement for the explicit selection."""
+    reader = WorkspaceReader(workspace)
+    snapshot = snapshot_from_reader(reader, dataset_batches=_selection(args))
+    return snapshot, pnl_lines(snapshot, args.period)
+
+
+def _cmd_pnl(args: argparse.Namespace) -> int:
+    """Print the P&L statement of one period."""
+    with _open(args) as workspace:
+        snapshot, statement = _statement(args, workspace)
+        rows = [
+            {
+                "line": line.account_name,
+                "type": line.account_type,
+                "kind": line.kind.value,
+                "actual": None if line.actual is None else canonical_decimal(line.actual.amount),
+                "budget": None if line.budget is None else canonical_decimal(line.budget.amount),
+            }
+            for line in statement.lines
+        ]
+        data = {"period": args.period, "currency": snapshot.currency.code, "rows": rows}
+    _emit(
+        args,
+        "pnl",
+        data,
+        [
+            f"P&L {args.period} ({snapshot.currency.code})",
+            *[
+                f"{row['line']:<34} {row['actual'] or 'n/a':>14} {row['budget'] or 'n/a':>14}"
+                for row in rows
+            ],
+        ],
+    )
+    return 0
+
+
+def _variance_pct_text(row: dict[str, Any], line: VarianceLine) -> str:
+    """Render the variance percentage column without recomputing it."""
+    if row["variance_pct"] is None:
+        return "n/a"
+    return format_percentage(line.variance_pct)
+
+
+def _cmd_variance(args: argparse.Namespace) -> int:
+    """Print the budget-vs-actual variance table."""
+    with _open(args) as workspace:
+        snapshot, statement = _statement(args, workspace)
+        lines = variance_lines(snapshot, args.period, statement)
+        rows = [
+            {
+                "line": line.account_name,
+                "account": line.account_code,
+                "actual": None if line.actual is None else canonical_decimal(line.actual.amount),
+                "budget": None if line.budget is None else canonical_decimal(line.budget.amount),
+                "variance": None
+                if line.variance is None
+                else canonical_decimal(line.variance.amount),
+                "variance_pct": None
+                if line.variance_pct is None
+                else canonical_decimal(line.variance_pct),
+                "direction": "n/a" if line.favourability is None else line.favourability.value,
+                "reason": line.missing_reason
+                if line.missing_reason
+                else ("zero_budget" if line.zero_budget else None),
+            }
+            for line in lines
+        ]
+        data = {"period": args.period, "currency": snapshot.currency.code, "rows": rows}
+    _emit(
+        args,
+        "variance",
+        data,
+        [
+            f"Variance {args.period} ({snapshot.currency.code})",
+            *[
+                f"{row['line']:<30} {row['variance'] or 'n/a':>14} "
+                f"{_variance_pct_text(row, line):>10} "
+                f"{row['direction']}"
+                for row, line in zip(rows, lines, strict=True)
+            ],
+        ],
+    )
+    return 0
+
+
+def _cmd_drivers(args: argparse.Namespace) -> int:
+    """Print the contribution ranking, a decomposition or drill-through rows."""
+    with _open(args) as workspace:
+        snapshot, _statement_obj = _statement(args, workspace)
+        exponent = snapshot.currency.exponent
+        data: dict[str, Any]
+        text: list[str]
+        if args.drivers_command == "ranking":
+            ranking = contributions(
+                snapshot,
+                args.period,
+                args.account,
+                materiality_threshold=None
+                if args.materiality is None
+                else parse_money(args.materiality, snapshot.currency),
+            )
+            rows = [
+                {
+                    "rank": row.rank,
+                    "contribution_id": row.contribution_id,
+                    "account": row.account_id,
+                    "name": row.account_name,
+                    "signed_impact": canonical_decimal(row.signed_contribution.amount),
+                    "favourability": row.favourability.value,
+                    "is_other": row.is_other,
+                    "evidence_rows": [item.row_id for item in row.evidence],
+                }
+                for row in ranking.rows
+            ]
+            data = {
+                "status": ranking.status.value,
+                "reason": ranking.missing_reason,
+                "materiality_threshold": None
+                if ranking.materiality_threshold is None
+                else canonical_decimal(ranking.materiality_threshold.amount),
+                "rounding_residual": None
+                if ranking.rounding_residual is None
+                else canonical_decimal(ranking.rounding_residual.amount),
+                "rows": rows,
+            }
+            text = [
+                f"Contribution ranking {args.period} / {args.account}",
+                *[
+                    f"{row['rank'] if row['rank'] is not None else '-':>3} "
+                    f"{row['name']:<30} {row['signed_impact']:>14} {row['favourability']}"
+                    for row in rows
+                ],
+            ]
+        elif args.drivers_command == "decomposition":
+            item = decompose(snapshot, args.period, args.account)
+            data = {
+                "account": item.account_code,
+                "has_drivers": item.has_drivers,
+                "total": None
+                if item.total_variance is None
+                else canonical_decimal(item.total_variance.amount),
+                "rate": None
+                if item.rate_variance is None
+                else canonical_decimal(item.rate_variance.amount),
+                "volume": None
+                if item.volume_variance is None
+                else canonical_decimal(item.volume_variance.amount),
+                "unexplained": None
+                if item.unexplained is None
+                else canonical_decimal(item.unexplained.amount),
+                "rounding_residual": None
+                if item.rounding_residual is None
+                else canonical_decimal(item.rounding_residual.amount),
+                "unit": item.unit,
+                "reason": item.missing_reason,
+            }
+            text = [
+                f"Decomposition {args.period} / {args.account}",
+                f"Total: {_money(item.total_variance, exponent)} | "
+                f"Rate: {_money(item.rate_variance, exponent)} | "
+                f"Volume: {_money(item.volume_variance, exponent)} | "
+                f"Unexplained: {_money(item.unexplained, exponent)}",
+            ]
+        else:
+            ranking = contributions(snapshot, args.period, args.account)
+            row = drill_through(ranking, args.contribution)
+            data = {
+                "contribution": row.contribution_id,
+                "account": row.account_id,
+                "evidence": [
+                    {
+                        "dataset": item.dataset_label,
+                        "row_id": item.row_id,
+                        "amount": canonical_decimal(item.amount.amount),
+                        "dimensions": item.dimension_map,
+                    }
+                    for item in row.evidence
+                ],
+            }
+            text = [
+                f"Contribution {row.contribution_id}",
+                *[
+                    f"{item.row_id} {item.dataset_label} {item.amount.amount!s:>12} "
+                    f"{item.dimension_map}"
+                    for item in row.evidence
+                ],
+            ]
+    _emit(args, f"drivers {args.drivers_command}", data, text)
+    return 0
+
+
+def _cmd_data_quality(args: argparse.Namespace) -> int:
+    """Print the storage-derived data-quality summary."""
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        rows = data_quality_from_reader(reader, _selection(args), period=args.period)
+        data = {
+            "period": args.period,
+            "datasets": [
+                {
+                    "dataset": row.dataset_label,
+                    "rows_read": row.rows_read,
+                    "accepted": row.accepted,
+                    "warning": row.warning,
+                    "blocked": row.blocked,
+                    "status": row.status,
+                    "source_counts_available": row.source_counts_available,
+                    "missing_dimensions": row.missing_dimensions,
+                    "missing_periods": list(row.missing_periods),
+                    "findings": [[code, count] for code, count in row.finding_counts],
+                    "notes": list(row.notes),
+                }
+                for row in rows
+            ],
+        }
+    _emit(
+        args,
+        "data-quality",
+        data,
+        [
+            f"Data quality {args.period}",
+            *[
+                f"{item['dataset']}: {item['rows_read']} rows, {item['accepted']} accepted, "
+                f"{item['warning']} warning, {item['blocked']} blocked ({item['status']})"
+                for item in data["datasets"]
+            ],
+        ],
+    )
+    return 0
+
+
+# -- verification ----------------------------------------------------------
+
+
+def _cmd_verify_claims(args: argparse.Namespace) -> int:
+    """Verify structured claim payloads against a persisted snapshot."""
+    payloads = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    if isinstance(payloads, dict):
+        payloads = [payloads]
+    if not isinstance(payloads, list):
+        raise UsageError("claims input must be a JSON object or list of claim objects")
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        if reader.snapshot(args.snapshot) is None:
+            raise ValidationFailure(f"unknown snapshot {args.snapshot!r}")
+        pack = fact_pack_from_snapshot(reader, args.snapshot)
+        result = verify_claim_payloads_authenticated(
+            payloads, pack, registry_version=REGISTRY_VERSION
+        )
+        recorded = False
+        claims: list[FinancialClaim] = []
+        if args.record and len(result.verdicts) == len(payloads):
+            try:
+                claims = [
+                    payload if isinstance(payload, FinancialClaim) else parse_claim(payload)
+                    for payload in payloads
+                ]
+                if len(claims) == len(payloads):
+                    ClaimLedger(workspace).record_verification(
+                        claims,
+                        result,
+                        actor=args.actor,
+                        now=args.now,
+                    )
+                    recorded = True
+            except Exception:
+                recorded = False
+        data: dict[str, Any] = {
+            "snapshot_id": result.snapshot_id,
+            "fact_pack_digest": result.fact_pack_digest,
+            "verified": result.verified_count,
+            "recorded": recorded,
+            "verdicts": [
+                {
+                    "claim_id": verdict.claim_id,
+                    "status": verdict.status.value,
+                    "reasons": [reason.value for reason in verdict.reasons],
+                }
+                for verdict in result.verdicts
+            ],
+        }
+    lines = [
+        f"Verified {data['verified']} of {len(data['verdicts'])} claim(s) "
+        f"against {data['snapshot_id']}",
+        *[
+            f"{verdict['claim_id']}: {verdict['status']}"
+            + (f" ({', '.join(verdict['reasons'])})" if verdict["reasons"] else "")
+            for verdict in data["verdicts"]
+        ],
+    ]
+    _emit(args, "verify claims", data, lines)
+    failed = any(
+        verdict.status in (ClaimStatus.UNSUPPORTED, ClaimStatus.UNVERIFIABLE)
+        for verdict in result.verdicts
+    )
+    return 2 if args.strict and failed else 0
+
+
+def _cmd_verify_recompute(args: argparse.Namespace) -> int:
+    """Independently recompute a persisted snapshot."""
+    with _open(args) as workspace:
+        result = recompute_snapshot(workspace, args.snapshot)
+    data = {
+        "snapshot_id": result.snapshot_id,
+        "status": result.status.value,
+        "matches": result.matches,
+        "stored_digest": result.stored_digest,
+        "recomputed_digest": result.recomputed_digest,
+        "model_version": result.model_version,
+        "differences": [
+            {
+                "cell_key": difference.cell_key,
+                "stored": difference.stored,
+                "recomputed": difference.recomputed,
+            }
+            for difference in result.differences
+        ],
+        "detail": result.detail,
+    }
+    lines = [
+        f"Recomputation {result.snapshot_id}: {result.status.value}",
+        f"Stored digest: {result.stored_digest}",
+        f"Recomputed digest: {result.recomputed_digest or 'n/a'}",
+    ]
+    if result.detail:
+        lines.append(result.detail)
+    for difference in result.differences[:20]:
+        lines.append(
+            f"  {difference.cell_key}: stored {difference.stored or 'n/a'}, "
+            f"recomputed {difference.recomputed or 'n/a'}"
+        )
+    _emit(args, "verify recompute", data, lines)
+    return 0 if result.status is RecomputeStatus.MATCH else 1
+
+
+def _cmd_review(args: argparse.Namespace) -> int:
+    """Record an annotation or rejection; never a verification."""
+    decision = (
+        ReviewDecision.ANNOTATE if args.review_command == "annotate" else ReviewDecision.REJECT
+    )
+    with _open(args) as workspace:
+        ledger = ClaimLedger(workspace)
+        entry = ledger.record_review(
+            args.claim,
+            decision,
+            args.reason,
+            review_id=f"review-{args.claim}-{len(ledger.entry(args.claim).reviews) + 1}",
+            reviewer=args.reviewer,
+            actor=args.actor,
+            now=args.now,
+        )
+    data = {
+        "claim_id": entry.claim.claim_id,
+        "decision": decision.value,
+        "status": entry.effective_status.value,
+        "original_status": entry.original_verdict.status.value,
+    }
+    _emit(
+        args,
+        f"review {args.review_command}",
+        data,
+        [
+            f"Claim {data['claim_id']}: {data['original_status']} -> {data['status']}",
+            "Reviewer actions never produce a verified status.",
+        ],
+    )
+    return 0
+
+
+# -- export ----------------------------------------------------------------
+
+
+def _csv_payloads(report: ManagementReport) -> dict[str, str]:
+    """Return the three documented CSV exports of one report."""
+    return {
+        "variance.csv": render_variance_csv(report),
+        "claim-ledger.csv": render_claim_ledger_csv(
+            report.appendix, template_id=report.metadata.template_id
+        ),
+        "data-quality.csv": render_data_quality_csv(report),
+    }
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    """Generate a management report in HTML, Markdown or CSV."""
+    out = Path(args.out).expanduser()
+    if out.exists() and not out.is_dir():
+        raise UsageError(f"output path {out} is not a directory")
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        if reader.snapshot(args.snapshot) is None:
+            raise ValidationFailure(f"unknown snapshot {args.snapshot!r}")
+        pack = fact_pack_from_snapshot(reader, args.snapshot)
+        selection = _selection(args)
+        snapshot = snapshot_from_reader(reader, dataset_batches=selection)
+        entries = tuple(
+            entry
+            for entry in ClaimLedger(workspace).entries()
+            if entry.original_verdict.snapshot_id == args.snapshot
+        )
+        quality = data_quality_from_reader(reader, selection, period=args.period)
+        report = build_management_report(
+            snapshot,
+            period=args.period,
+            registry_version=REGISTRY_VERSION,
+            fact_pack=pack,
+            ledger_entries=entries,
+            data_quality_rows=quality,
+            title=args.title,
+            snapshot_id=args.snapshot,
+        )
+        out.mkdir(parents=True, exist_ok=True)
+        written: list[str] = []
+        if args.export_format == "html":
+            path = out / "management-report.html"
+            path.write_text(render_html(report), encoding="utf-8", newline="\n")
+            written.append(str(path))
+        elif args.export_format == "markdown":
+            path = out / "management-report.md"
+            path.write_text(render_markdown(report), encoding="utf-8", newline="\n")
+            written.append(str(path))
+        elif args.export_format == "csv":
+            for name, text in _csv_payloads(report).items():
+                path = out / name
+                path.write_text(text, encoding="utf-8", newline="\n")
+                written.append(str(path))
+        else:  # pragma: no cover - argparse restricts the choices
+            raise UsageError(f"unsupported export format {args.export_format!r}")
+    _emit(
+        args,
+        "export",
+        {
+            "snapshot_id": args.snapshot,
+            "format": args.export_format,
+            "verified_facts": report.summary.verified,
+            "unsupported": report.summary.unsupported,
+            "files": written,
+        },
+        [f"Wrote {path}" for path in written],
+    )
+    return 0
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    """Run the deterministic synthetic demo."""
+    root = Path(args.workspace).expanduser() if args.workspace else Path("finagentos-demo")
+    result = run_demo(root, now=args.now)
+    data = {
+        "workspace": str(result.workspace_root),
+        "snapshot_id": result.snapshot_id,
+        "state_digest": result.state_digest,
+        "cells": result.cell_count,
+        "claims_verified": result.claims_verified,
+        "claims_unsupported": result.claims_unsupported,
+        "claims_unverifiable": result.claims_unverifiable,
+        "recompute": result.recompute_status.value,
+        "files": [
+            str(result.html_path),
+            str(result.markdown_path),
+            str(result.variance_csv_path),
+            str(result.ledger_csv_path),
+            str(result.quality_csv_path),
+        ],
+    }
+    _emit(
+        args,
+        "demo",
+        data,
+        [
+            f"Demo workspace: {result.workspace_root}",
+            f"Snapshot: {result.snapshot_id} | Cells: {result.cell_count}",
+            f"Claims: {result.claims_verified} verified, {result.claims_unsupported} unsupported, "
+            f"{result.claims_unverifiable} unverifiable",
+            f"Recompute: {result.recompute_status.value}",
+            f"HTML report: {result.html_path}",
+            f"Markdown report: {result.markdown_path}",
+            f"CSV exports: {result.variance_csv_path.parent}",
+        ],
+    )
+    return 0
+
+
+def _cmd_version(args: argparse.Namespace) -> int:
+    """Print version and schema information."""
+    data = {
+        "version": __version__,
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "cli_envelope_schema": SCHEMA_VERSION,
+        "verification_version": REGISTRY_VERSION,
+    }
+    _emit(
+        args,
+        "version",
+        data,
+        [
+            f"FinAgentOS {__version__}",
+            f"Workspace schema: {CURRENT_SCHEMA_VERSION} | CLI envelope: {SCHEMA_VERSION}",
+        ],
+    )
+    return 0
+
+
+# -- parser ----------------------------------------------------------------
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the complete command tree."""
+    common = _Parser(add_help=False)
+    common.add_argument("--workspace", help="workspace directory (or FINAGENTOS_WORKSPACE)")
+    common.add_argument("--format", choices=("text", "json"), default="text", help="output format")
+    common.add_argument("--actor", default="cli", help="change-log actor")
+    common.add_argument("--now", default="2026-12-01T00:00:00Z", help="caller-supplied timestamp")
+
+    parser = _Parser(
+        prog="finagentos",
+        description="FinAgentOS — deterministic local financial analysis workspace",
+    )
+    parser.add_argument("--version", action="version", version=f"finagentos {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    workspace = sub.add_parser("workspace", help="workspace management", parents=[common])
+    workspace_sub = workspace.add_subparsers(dest="workspace_command", required=True)
+    create = workspace_sub.add_parser(
+        "create", help="create a workspace from a chart", parents=[common]
+    )
+    create.add_argument("--path", required=True, help="new workspace directory")
+    create.add_argument("--chart", required=True, help="chart of accounts JSON")
+    create.set_defaults(handler=_cmd_workspace_create)
+    listing = workspace_sub.add_parser(
+        "list", help="list workspaces under a root", parents=[common]
+    )
+    listing.add_argument("--root", default=".", help="directory to scan")
+    listing.set_defaults(handler=_cmd_workspace_list)
+    show = workspace_sub.add_parser("show", help="show workspace information", parents=[common])
+    show.set_defaults(handler=_cmd_workspace_show)
+    validate = workspace_sub.add_parser(
+        "validate", help="validate schema compatibility and snapshots", parents=[common]
+    )
+    validate.add_argument("--model-version", default=None, help="expected model version")
+    validate.set_defaults(handler=_cmd_workspace_validate)
+
+    for kind, help_text in (("actuals", "import actual data"), ("budget", "import budget data")):
+        cmd = sub.add_parser(kind, help=help_text, parents=[common])
+        cmd.add_argument("--file", required=True, help="CSV or XLSX source file")
+        cmd.add_argument("--mapping", required=True, help="versioned mapping JSON")
+        cmd.add_argument("--batch-id", default=None, help="explicit batch id")
+        cmd.set_defaults(handler=_cmd_import)
+
+    validate_batch = sub.add_parser(
+        "validate", help="show one batch's validation", parents=[common]
+    )
+    validate_batch.add_argument("--batch", required=True)
+    validate_batch.set_defaults(handler=_cmd_validate_batch)
+
+    def selection_parser(
+        name: str, help_text: str, handler: Callable[[argparse.Namespace], int]
+    ) -> argparse.ArgumentParser:
+        cmd = sub.add_parser(name, help=help_text, parents=[common])
+        cmd.add_argument("--period", required=True)
+        cmd.add_argument("--actual-batch", required=True)
+        cmd.add_argument("--budget-batch", required=True)
+        cmd.set_defaults(handler=handler)
+        return cmd
+
+    compute = selection_parser("compute", "compute and persist a period", _cmd_compute)
+    compute.add_argument("--snapshot-id", default=None)
+    compute.add_argument("--actual-label", default=None)
+    compute.add_argument("--comparison-basis", default=None)
+    compute.add_argument("--contribution-account", default="operating_result")
+
+    selection_parser("pnl", "print the P&L", _cmd_pnl)
+    selection_parser("variance", "print budget-vs-actual variance", _cmd_variance)
+    selection_parser("data-quality", "print the data-quality summary", _cmd_data_quality)
+
+    drivers = sub.add_parser(
+        "drivers", help="contribution and decomposition views", parents=[common]
+    )
+    drivers_sub = drivers.add_subparsers(dest="drivers_command", required=True)
+    ranking = drivers_sub.add_parser("ranking", help="ranked contributions", parents=[common])
+    ranking.add_argument("--period", required=True)
+    ranking.add_argument("--actual-batch", required=True)
+    ranking.add_argument("--budget-batch", required=True)
+    ranking.add_argument("--account", default="operating_result")
+    ranking.add_argument("--materiality", default=None, help="explicit threshold (decimal)")
+    ranking.set_defaults(handler=_cmd_drivers)
+    decomposition = drivers_sub.add_parser(
+        "decomposition", help="rate/volume split", parents=[common]
+    )
+    decomposition.add_argument("--period", required=True)
+    decomposition.add_argument("--actual-batch", required=True)
+    decomposition.add_argument("--budget-batch", required=True)
+    decomposition.add_argument("--account", required=True)
+    decomposition.set_defaults(handler=_cmd_drivers)
+    rows = drivers_sub.add_parser("rows", help="drill into source rows", parents=[common])
+    rows.add_argument("--period", required=True)
+    rows.add_argument("--actual-batch", required=True)
+    rows.add_argument("--budget-batch", required=True)
+    rows.add_argument("--account", default="operating_result")
+    rows.add_argument("--contribution", required=True)
+    rows.set_defaults(handler=_cmd_drivers)
+
+    verify = sub.add_parser("verify", help="claim verification and recomputation", parents=[common])
+    verify_sub = verify.add_subparsers(dest="verify_command", required=True)
+    claims = verify_sub.add_parser("claims", help="verify typed claims", parents=[common])
+    claims.add_argument("--input", required=True, help="claims JSON")
+    claims.add_argument("--snapshot", required=True)
+    claims.add_argument("--strict", action="store_true", help="exit 2 on unsupported claims")
+    claims.add_argument("--record", action="store_true", help="persist verdicts to the ledger")
+    claims.set_defaults(handler=_cmd_verify_claims)
+    recompute = verify_sub.add_parser("recompute", help="recompute a snapshot", parents=[common])
+    recompute.add_argument("--snapshot", required=True)
+    recompute.set_defaults(handler=_cmd_verify_recompute)
+
+    review = sub.add_parser(
+        "review", help="record a human annotation or rejection", parents=[common]
+    )
+    review_sub = review.add_subparsers(dest="review_command", required=True)
+    for decision, text in (("annotate", "annotate a claim"), ("reject", "reject a claim")):
+        cmd = review_sub.add_parser(decision, help=text, parents=[common])
+        cmd.add_argument("--claim", required=True)
+        cmd.add_argument("--reason", required=True)
+        cmd.add_argument("--reviewer", default="controller")
+        cmd.set_defaults(handler=_cmd_review)
+
+    export = sub.add_parser("export", help="generate a management report", parents=[common])
+    export.add_argument("--period", required=True)
+    export.add_argument("--snapshot", required=True)
+    export.add_argument("--actual-batch", required=True)
+    export.add_argument("--budget-batch", required=True)
+    export.add_argument(
+        "--export-format",
+        choices=("html", "markdown", "csv"),
+        default="html",
+        help="artifact format; --format json selects the JSON envelope",
+    )
+    export.add_argument("--out", required=True)
+    export.add_argument("--title", default="Management Report")
+    export.set_defaults(handler=_cmd_export)
+
+    demo = sub.add_parser("demo", help="run the deterministic synthetic demo", parents=[common])
+    demo.set_defaults(handler=_cmd_demo)
+
+    version = sub.add_parser("version", help="print version information", parents=[common])
+    version.set_defaults(handler=_cmd_version)
+    return parser
+
+
+def _command_name(args: argparse.Namespace) -> str:
+    """Return a stable command name for the JSON envelope."""
+    if args.command == "workspace":
+        return f"workspace {args.workspace_command}"
+    if args.command in ("drivers",):
+        return f"drivers {args.drivers_command}"
+    if args.command == "verify":
+        return f"verify {args.verify_command}"
+    if args.command == "review":
+        return f"review {args.review_command}"
+    if args.command in ("actuals", "budget"):
+        return f"import {args.command}"
+    return str(args.command)
+
+
+def _error_payload(error: AppError) -> dict[str, Any]:
+    """Return the stable error envelope payload."""
+    return {
+        "error": {
+            "code": error.code,
+            "message": error.message,
+            "detail": error.detail,
+        }
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and return the documented exit code."""
+    parser = _build_parser()
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    try:
+        args = parser.parse_args(arguments)
+        if not hasattr(args, "actor"):
+            args.actor = "cli"
+        if not hasattr(args, "now"):
+            args.now = "2026-12-01T00:00:00Z"
+        args.command = _command_name(args)
+        handler: Callable[[argparse.Namespace], int] = args.handler
+        return handler(args)
+    except AppError as error:
+        if "--format" in arguments and arguments[arguments.index("--format") + 1 :][:1] == ["json"]:
+            print(json.dumps(_error_payload(error), sort_keys=True))
+        else:
+            print(f"error [{error.code}]: {error.message}", file=sys.stderr)
+        return error.exit_code
+    except (
+        DomainError,
+        DataError,
+        VerificationError,
+        IngestError,
+        KernelError,
+        ReportError,
+    ) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:  # pragma: no cover
+        return EXIT_USAGE
+    except Exception as error:
+        print(f"internal error: {type(error).__name__}: {error}", file=sys.stderr)
+        return 4

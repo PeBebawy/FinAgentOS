@@ -373,7 +373,7 @@ def test_top_n_zero_puts_every_material_contribution_in_other() -> None:
     assert ranking.other.signed_contribution.amount == Decimal("60")
     assert money(ranking.total_variance).amount == Decimal("60")
     assert ranking.rounding_residual is not None
-    assert ranking.residual_bound_minor_units == Decimal("0.5")
+    assert ranking.residual_bound_minor_units == Decimal("0")
 
 
 def test_invalid_inputs_are_refused() -> None:

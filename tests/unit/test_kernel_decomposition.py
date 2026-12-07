@@ -308,7 +308,7 @@ def test_residual_beyond_bound_is_a_hard_stop(monkeypatch: pytest.MonkeyPatch) -
         result = original(value, exponent)
         calls["count"] += 1
         # Tamper one component by two minor units: the residual becomes 2,
-        # which exceeds the 1.5 minor-unit bound for three components.
+        # which exceeds the 1 minor-unit tight bound for three components.
         if calls["count"] == 2:
             return result + Money(Decimal("0.02"), EUR)
         return result
@@ -319,9 +319,11 @@ def test_residual_beyond_bound_is_a_hard_stop(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_residual_bound_has_the_documented_values() -> None:
+    assert residual_bound_minor_units(1) == Decimal("0")
     assert residual_bound_minor_units(2) == Decimal("1")
-    assert residual_bound_minor_units(3) == Decimal("1.5")
+    assert residual_bound_minor_units(3) == Decimal("1")
     assert residual_bound_minor_units(4) == Decimal("2")
+    assert residual_bound_minor_units(5) == Decimal("2")
     with pytest.raises(ValueError):
         residual_bound_minor_units(0)
     with pytest.raises(ValueError):

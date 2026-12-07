@@ -111,10 +111,15 @@ the unrounded identity is `V = rate + volume + unexplained`, where
 `unexplained` is the ledger-versus-driver difference and is never absorbed
 into a component. Presentation adds a separate residual,
 `R(V) - [R(rate) + R(volume) + R(unexplained)]`. Each of `n` independently
-rounded components contributes at most half a minor unit of error, so
-`|residual| <= n/2` minor units (`1` for two, `1.5` for three, `2` for four).
-A residual beyond the bound raises a data-integrity error and is never
-published (AC-4.5).
+rounded components contributes at most half a minor unit of error, but the
+residual is an integer count of minor units: `R(T) - sum(R(C_i))` equals
+`e_T - sum(e_i)` and the tight integer bound is `floor(n/2)` minor units
+(`1` for two or three components, `2` for four or five). This sits inside the
+PRD §7.4 upper bounds (`<= 1` for two, `<= 1.5` for three); enforcing the
+tighter proven bound turns a residual that only an arithmetic defect could
+produce into a data-integrity error and is never published (AC-4.5).
+Exhaustive fractional-grid and property tests cover positive, negative,
+mixed-sign and exact half-up ties (R-2).
 
 ---
 
@@ -300,7 +305,7 @@ double-counted.
   `sum(signed contributions) == authoritative variance` before publishing.
   Presentation adds
   `R(total) = sum(R(contributions)) + R(other) + rounding_residual`; the
-  residual uses the B5.1 `n / 2` minor-unit bound and a breach is a
+  residual uses the B5.1 `floor(n/2)` minor-unit bound and a breach is a
   `DataIntegrityError`.  Kernel contributions are exact minor-unit amounts,
   so the residual is normally zero.
 - **Drill-through.** Every contribution carries its account, period, actual

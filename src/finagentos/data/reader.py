@@ -3,19 +3,31 @@
 :class:`WorkspaceReader` exposes workspace configuration, chart of accounts,
 calendar, import batches and rows, model snapshots and cells, and the change
 log — as pure queries over an open :class:`~finagentos.data.workspace.Workspace`.
-It performs no write, holds no write handle and is the surface granted to the
-agent (ARCHITECTURE.md §4: read access is structural, not policy).
+It performs no write and is the surface granted to the future agent
+(ARCHITECTURE.md §4: read access is structural, not policy).
+
+:meth:`WorkspaceReader.open_read_only` binds the reader to a workspace opened
+with SQLite ``mode=ro`` and ``PRAGMA query_only = ON``; the database engine,
+not naming or import hygiene, refuses mutations.  Every query here is a fixed,
+parameterised statement.  There is deliberately no ``execute``, ``query`` or
+arbitrary-SQL method: a future tool layer cannot turn this interface into a
+general SQL console.  This is a capability boundary, not a complete security
+sandbox.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
+from typing import ClassVar
 
 from finagentos.data.errors import SnapshotIntegrityError
 from finagentos.data.records import (
     CellLineage,
     ChangeEntry,
+    ClaimRecord,
+    ClaimReviewRecord,
     ImportBatchRecord,
     ImportRowRecord,
     ModelCellRecord,
@@ -26,7 +38,7 @@ from finagentos.data.snapshots import (
     state_digest,
     verify_snapshot_files,
 )
-from finagentos.data.workspace import Workspace, WorkspaceConfig
+from finagentos.data.workspace import Workspace, WorkspaceConfig, open_read_only_workspace
 from finagentos.domain.accounts import Account, AccountCategory, AccountType, SignRule
 
 __all__ = ["WorkspaceReader"]
@@ -43,13 +55,53 @@ class PeriodRecord:
     is_closed: bool
 
 
+@dataclasses.dataclass(frozen=True)
+class DriverRecord:
+    """One stored driver assumption."""
+
+    id: str
+    account_id: str
+    period_scope: str
+    driver_key: str
+    quantity_text: str
+    rate_minor: int | None
+    unit: str | None
+    effective_from: str
+
+
 class WorkspaceReader:
     """Read-only queries over one open workspace."""
 
-    def __init__(self, workspace: Workspace) -> None:
-        """Bind the reader to one open workspace."""
+    def __init__(self, workspace: Workspace, *, owns_connection: bool = False) -> None:
+        """Bind the reader to one open workspace.
+
+        Args:
+            workspace: the workspace to query.
+            owns_connection: when true (set by :meth:`open_read_only`), closing
+                the reader closes the workspace connection it opened.
+        """
         self._workspace = workspace
         self._connection = workspace.connection
+        self._owns_connection = owns_connection
+
+    @classmethod
+    def open_read_only(cls, root: Path) -> WorkspaceReader:
+        """Open ``root`` read-only and return a reader that owns the handle."""
+        return cls(open_read_only_workspace(root), owns_connection=True)
+
+    def close(self) -> None:
+        """Close the connection when this reader opened it."""
+        if self._owns_connection:
+            self._workspace.close()
+            self._owns_connection = False
+
+    def __enter__(self) -> WorkspaceReader:
+        """Return this reader for use as a context manager."""
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        """Close an owned read-only connection; leave a borrowed one open."""
+        self.close()
 
     # -- configuration and chart -------------------------------------------
 
@@ -137,6 +189,18 @@ class WorkspaceReader:
 
     # -- snapshots ---------------------------------------------------------
 
+    def driver_assumptions(self) -> list[DriverRecord]:
+        """Return every stored driver assumption, in id order.
+
+        ``driver_key`` is the dataset label the assumption belongs to: an
+        actual driver and a budget driver are never combined silently.
+        """
+        rows = self._connection.execute(
+            "SELECT id, account_id, period_scope, driver_key, quantity_text, "
+            "rate_minor, unit, effective_from FROM driver_assumption ORDER BY id"
+        ).fetchall()
+        return [DriverRecord(*row) for row in rows]
+
     def snapshots(self) -> list[SnapshotHeader]:
         """Return every snapshot header, oldest first."""
         rows = self._connection.execute(
@@ -161,7 +225,7 @@ class WorkspaceReader:
         rows = self._connection.execute(
             "SELECT snapshot_id, cell_key, metric_identity, account_id, period_id, "
             "currency, unit_kind, unit_scale, comparison_basis, direction, "
-            "value_text, value_minor, formula, lineage_json, ordinal "
+            "value_text, value_minor, formula, lineage_json, ordinal, value_reason "
             "FROM model_cell WHERE snapshot_id = ? ORDER BY cell_key",
             (snapshot_id,),
         ).fetchall()
@@ -205,6 +269,44 @@ class WorkspaceReader:
             raise SnapshotIntegrityError(
                 f"snapshot {snapshot_id} database rows do not match its digest"
             )
+
+    # -- claim ledger ------------------------------------------------------
+
+    _CLAIM_COLUMNS: ClassVar[str] = (
+        "id, snapshot_id, claim_type, text, typed_json, evidence_json, status, "
+        "reason_code, reasons_json, model_id, prompt_version, fact_pack_digest, "
+        "verification_version, tool_registry_version, created_at"
+    )
+
+    def claims(self, snapshot_id: str | None = None) -> list[ClaimRecord]:
+        """Return durable claims, oldest first, optionally for one snapshot."""
+        if snapshot_id is None:
+            rows = self._connection.execute(
+                f"SELECT {self._CLAIM_COLUMNS} FROM claim ORDER BY created_at, id"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                f"SELECT {self._CLAIM_COLUMNS} FROM claim WHERE snapshot_id = ? "
+                "ORDER BY created_at, id",
+                (snapshot_id,),
+            ).fetchall()
+        return [ClaimRecord(*row) for row in rows]
+
+    def claim(self, claim_id: str) -> ClaimRecord | None:
+        """Return one durable claim, or ``None`` if unknown."""
+        row = self._connection.execute(
+            f"SELECT {self._CLAIM_COLUMNS} FROM claim WHERE id = ?", (claim_id,)
+        ).fetchone()
+        return ClaimRecord(*row) if row is not None else None
+
+    def claim_reviews(self, claim_id: str) -> list[ClaimReviewRecord]:
+        """Return reviewer actions for one claim, in append order."""
+        rows = self._connection.execute(
+            "SELECT id, claim_id, reviewer, decision, reason, created_at "
+            "FROM claim_review WHERE claim_id = ? ORDER BY created_at, id",
+            (claim_id,),
+        ).fetchall()
+        return [ClaimReviewRecord(*row) for row in rows]
 
     # -- change log --------------------------------------------------------
 

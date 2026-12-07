@@ -48,10 +48,11 @@ identity holds exactly::
 
     R(total) = sum(R(contributions)) + R(other) + rounding_residual
 
-The rounding bound is ``n / 2`` minor units for the ``n`` contributed values
-actually rounded (top-N rows plus "other"), reusing the B5.1 rule.  Because
-kernel contributions are exact minor-unit amounts, the residual is normally
-zero; it is still computed, bounded and reported rather than assumed.
+The rounding bound is ``floor(n/2)`` minor units for the ``n`` contributed
+values actually rounded (top-N rows plus "other"), the tight integer bound
+derived in :func:`~finagentos.kernel.decomposition.residual_bound_minor_units`.
+Because kernel contributions are exact minor-unit amounts, the residual is
+normally zero; it is still computed, bounded and reported rather than assumed.
 
 Explicit states
 ---------------

@@ -104,7 +104,7 @@ def test_golden_gross_profit_contribution_ranking() -> None:
     assert ranking.other.signed_contribution == Money(Decimal("-40.00"), EUR)
     assert ranking.sum_presented == Money(Decimal("60.00"), EUR)
     assert ranking.rounding_residual == Money(Decimal("0.00"), EUR)
-    assert ranking.residual_bound_minor_units == Decimal("1.5")
+    assert ranking.residual_bound_minor_units == Decimal("1")
 
     assert sum(row.signed_contribution.amount for row in ranking.rows) == Decimal("60.00")
     assert ranking.lineage_row_ids == (

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "finagentos"
-version = "0.0.0"
+version = "0.1.0"
 description = "FinAgentOS — deterministic financial analysis workspace (under development)"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -24,6 +24,9 @@ classifiers = [
 dependencies = [
   "openpyxl>=3.1,<4.0",
 ]
+
+[project.scripts]
+finagentos = "finagentos.cli:main"
 
 [project.optional-dependencies]
 # Development dependencies: test, lint, type check, property testing.

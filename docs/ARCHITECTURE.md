@@ -148,7 +148,13 @@ no extra dependency):
 
 `data` exposes `WorkspaceReader` (read-only, granted to the agent) and `WorkspaceWriter`
 (append-only mutations, never granted), so the agent's read access is structural, not
-policy (AC-7.8).
+policy (AC-7.8). For the future agent surface, `open_read_only_workspace()` /
+`WorkspaceReader.open_read_only()` bind SQLite with URI `mode=ro` **and**
+`PRAGMA query_only = ON`, so the engine refuses INSERT/UPDATE/DELETE and DDL; the writer
+also refuses a read-only handle. The reader exposes fixed parameterised queries only —
+there is deliberately no arbitrary-SQL method. This is a capability boundary, not a
+complete security sandbox for the Python process or the filesystem, and it is not by
+itself sufficient for B10.
 
 ---
 
@@ -197,8 +203,11 @@ toolchain (NFR-10).
 
 `ModelCell` is the unit of evidence: `cell_key`, `metric_identity`, `account_id`,
 `period_id`, `currency`, `unit_kind`/`unit_scale`, `comparison_basis`, `direction`,
-unrounded value, presentation value, `formula`, `lineage_json`. Verification compares
-against exactly these fields (AC-6.8).
+unrounded value, presentation value, `formula`, `lineage_json`, and — since schema v3 —
+`value_reason`, the exact reason an unavailable value is unavailable (`zero_budget`,
+`missing_actual`, `missing_budget`, `undefined_margin`, ...). Verification compares
+against exactly these fields (AC-6.8). A pre-v3 cell has no recorded reason; it reads
+back as `missing_value` and the reason is never invented.
 
 **Storage conventions.** Money: `INTEGER` minor units (exact). Computed values that may
 be sub-minor-unit (driver rate/volume) and all ratios/percentages: `TEXT` canonical
@@ -217,8 +226,8 @@ Tables (all ids `TEXT` primary keys; `*_json` columns hold canonical JSON):
 | `import_row` | batch_id, row_id, account_id, period_id, amount_minor, currency, dimension_json, raw_json, row_status, reason_codes_json |
 | `driver_assumption` | account_id, period_scope, driver_key, quantity, rate_minor, unit, effective_from |
 | `model_snapshot` | workspace_id, model_version, schema_versions_json, input_digest, mapping_digest, state_digest, created_at, manifest_json |
-| `model_cell` | PK(snapshot_id, cell_key), metric_identity, account_id, period_id, currency, unit_kind/scale, comparison_basis, direction, `value_text`, value_minor, formula, lineage_json, ordinal |
-| `claim` | snapshot_id, claim_type, text, typed_json, evidence_json, status, reason_code, model_id, prompt_version, fact_pack_digest, tool_registry_version, created_at |
+| `model_cell` | PK(snapshot_id, cell_key), metric_identity, account_id, period_id, currency, unit_kind/scale, comparison_basis, direction, `value_text`, value_minor, formula, lineage_json, ordinal, value_reason (nullable) |
+| `claim` | snapshot_id, claim_type, text, typed_json, evidence_json, status, reason_code, reasons_json, model_id, prompt_version, fact_pack_digest, verification_version, tool_registry_version, created_at |
 | `claim_review` | claim_id, reviewer, decision, reason, created_at |
 | `agent_run` | question, model_id, prompt_version, tool_registry_version, status, budget_json, used_json, timestamps, error_code |
 | `agent_tool_call` | run_id, seq, tool, args_json, result_summary, duration_ms, outcome, violation_kind, payload_bytes |
@@ -230,7 +239,12 @@ Tables (all ids `TEXT` primary keys; `*_json` columns hold canonical JSON):
 profit_type or cost_type — the single source of favourability (PRD §7.3).
 `import_row.row_status` is accepted/warning/blocked. `claim.claim_type` is
 fact/interpretation/hypothesis/recommendation and `claim.status` is
-verified/unsupported/unverifiable/human-annotated/rejected. `agent_tool_call.outcome` is
+verified/unsupported/unverifiable/human-annotated/rejected. `verification_version` and `tool_registry_version` carry the verifier version that
+produced a stored verdict; `reasons_json` holds every reason code verbatim. The
+`claim` and `claim_review` tables are append-only, enforced by triggers, exactly
+like `change_log`. A reviewer action appends to `claim_review` and never rewrites
+the original `claim.status`, reason codes or fact-pack digest.
+`agent_tool_call.outcome` is
 ok/rejected/error. `import_row.id` is the stable row id:
 `sha256(source_sha256 + row_index + canonical_row_json)` truncated to 16 hex chars, so
 re-importing the same file yields the same ids (AC-2.2). `change_log` is append-only;
@@ -283,22 +297,30 @@ structural, not conventional (AC-17.2).
 
 **Rounding, residual and the bound (derived).** Rounding is half-up to the minor unit,
 applied **only** at presentation/export boundaries. With `R(x)` = half-up and an exact
-unrounded identity `T = Σ C_i`:
+unrounded identity `T = Σ C_i`, let `e_i = R(C_i) − C_i` and `e_T = R(T) − T`, each in
+`[−0.5, +0.5]`:
 
 ```
-residual = R(T) − Σ R(C_i) = (R(T)−T) + (T−ΣC_i) + Σ(R(C_i)−C_i) = 0 + 0 + Σ e_i
+residual = R(T) − Σ R(C_i) = e_T − Σ e_i
 ```
 
-where `e_i ∈ (−0.5, +0.5]`. Every term is an integer number of minor units, so the
-residual is an integer and the tight bound is `|residual| ≤ floor(n/2)` minor units:
-n=2 → 1, n=3 → 1, n=4 → 2. This sits inside the PRD's stated bounds (≤1 for two
+Every operand is an integer number of minor units, so the residual is an integer. If
+`residual = k > 0` then `Σ e_i = e_T − k ≤ 0.5 − k` while `Σ e_i ≥ −n/2`, hence
+`k ≤ (n+1)/2`; the symmetric argument bounds negative residuals. Equality would need
+`n` odd, every `e_i = −0.5` and `e_T = +0.5`, i.e. every component a negative half-up
+tie; then `T` is itself a negative half-up tie and `e_T = −0.5`, a contradiction (and
+the mirror image for the negative residual). The tight bound is therefore
+`|residual| ≤ floor(n/2)` minor units:
+n=2 → 1, n=3 → 1, n=4 → 2. This sits inside the PRD's stated upper bounds (≤1 for two
 components, ≤1.5 for three) and generalises to the contribution ranking, where `n` is
 the number of components actually rounded (contributions + the aggregated "other" row).
 Two consequences: the "other" row (AC-5.4) is aggregated from **unrounded** contributions
 and rounded once, keeping the identity exact and the bound `floor(n/2)`; and a residual
 exceeding that bound is a data-integrity hard stop (`DataIntegrityError`, exit 4), never
-a warning, never published (AC-4.5). A Hypothesis property test generates random driver
-splits and asserts the bound and the hard stop.
+a warning, never published (AC-4.5). The earlier `n/2` ceiling was loose for odd `n` and
+would have admitted a residual no rounding of integer minor units can produce; the
+tighter proven bound is retained. Exhaustive fractional-grid and Hypothesis property
+tests cover positive, negative, mixed-sign and exact half-up ties.
 
 **Sign and favourability.** Favourability derives from `account.sign_rule`: profit-type
 → variance > 0 is Favourable; cost-type → variance > 0 is Unfavourable; zero variance
@@ -467,6 +489,38 @@ recommendation sections, each separately headed (AC-8.7, AC-19.2).
 `fact_pack_digest` so a claim can always be replayed. The UI exposes lineage as a
 drill-down path: cell → import batch → source rows (AC-16.4, AC-17.5).
 
+**Trusted fact-pack construction (B6.2).** A fact pack used for verification is
+built only by `fact_pack_from_snapshot` (a persisted snapshot whose database rows and
+file artefacts are re-verified against the stored `state_digest`) or
+`fact_pack_from_kernel` (a pure kernel snapshot whose digest is recomputed, never
+supplied). Every cell keeps its snapshot, dataset/comparison basis, model version,
+unit and source row ids. A claim's row citation is accepted only when one of its
+cited cells' lineage contains that row; a fabricated, unrelated, stale or
+incompatible row is refused as `unknown_row_id`. The durable ledger stores the
+original verdict, all reason codes, the evidence references, the fact-pack digest
+and the verification version; reviewer actions append to `claim_review` and are
+replayed over the immutable original result, so they can produce only
+`human-annotated` or `rejected`.
+
+**Production trust boundary (B6.3).** A pack built directly by a caller with
+`FactPack.build` is `unattested` and cannot be used by
+`verify_claim_authenticated` / `verify_claims_authenticated` or by
+`ClaimLedger.record_verified_run`. The trusted builders seal the pack with a
+module-private capability and bind every cell to its evidence; a legacy
+shared-row-set pack is refused. Verification results are likewise sealed by the
+verifier, so `ClaimLedger.record_verification` refuses a manufactured
+`verified` result. A caller-supplied digest is never proof of authenticity.
+Values carrying more than the 28-digit working precision are refused, and the
+deterministic text scan checks every monetary or percentage token against the
+cited cell values — a correct typed value with an extra misleading figure is
+`unsupported`, not verified.
+
+**Fact coverage (B6.4).** `fact_pack_from_kernel` exposes P&L actual and budget
+values, absolute and percentage variances, gross profit and operating result,
+gross and operating margins with their difference, ranked contribution signed
+impacts, and rate/volume/unexplained decomposition components. A metric the
+kernel does not support is not emitted; it is never invented.
+
 ### 9.5 Provider adapters and offline operation
 
 One adapter, one request shape: `POST {base_url}/chat/completions`, OpenAI-compatible,
@@ -486,6 +540,28 @@ stored locally for audit with secrets excluded (AC-7.7). With no provider config
 AI step is skipped, the report states "AI narration unavailable — no provider
 configured", and the deterministic artefacts are byte-identical to an AI-disabled run
 (AC-7.1). No other component opens a socket.
+
+### 9.6 Management reporting (B7)
+
+`finagentos.report` builds one immutable `ManagementReport` from kernel outputs
+(`pnl_lines`, `variance_lines`, `margin_lines`, `contributions`, `decompose`) and
+trusted verification results or durable ledger entries. It never computes a financial
+value: every number is copied from the kernel, and formatting happens only in the HTML
+and CSV exporters. The builder refuses a caller-built fact pack and an unsealed
+verification result.
+
+The report is structurally separated: verified facts, human annotations,
+interpretations, hypotheses, recommendations and the verification appendix each have
+their own heading. A non-`fact` claim and any claim whose status is not `verified`
+never enters the verified-facts section; a human-annotated claim is labelled
+"not machine-verified". Narrative is generated by deterministic templates from kernel
+values only; no causal explanation is invented.
+
+HTML is a single self-contained document with inline CSS and no script, font, image or
+network reference. All dynamic text is HTML-escaped. CSV exports use fixed schemas for
+the claim ledger, data-quality summary and variance table; text fields are neutralised
+against spreadsheet formula injection, while numeric fields remain exact decimals.
+Both exporters are deterministic: identical inputs produce byte-identical output.
 
 ---
 
@@ -724,7 +800,7 @@ digest stability across OS/Python — are cheapest to prove there.
 | # | Item | Status / treatment |
 |---|---|
 | R-1 | **Public branding (U-1)**, **licence review (U-2)** | Unresolved owner decisions; gate the first public tag, repository slug and package names. The working name is used freely; the architecture is name-agnostic. |
-| R-2 | Residual bound: PRD states ≤1 (n=2), ≤1.5 (n=3); derived tight bound is `floor(n/2)` (n=3 → 1) | PRD-compatible (≤1.5 is looser for n=3). The derived bound drives the hard stop; the PRD's numbers stay the published contract until the owner ratifies the refinement. |
+| R-2 | Residual bound: PRD states ≤1 (n=2), ≤1.5 (n=3); derived tight bound is `floor(n/2)` (n=3 → 1) | Implemented and enforced in v0.1: the residual is an integer count of minor units, so `floor(n/2)` is the proven maximum and is inside the PRD's upper bounds. The PRD's looser numbers remain published upper bounds; the owner may ratify the tighter wording in a later PRD revision. No check was relaxed. |
 | R-3 | Materiality thresholds (U-9, U-10) | The PRD defaults (1% of absolute unfavourable variance; 10× trailing 12-month median) are configuration, not code constants, so they change without touching the kernel. |
 | R-4 | Scenario semantics (U-12) | Schema impact is contained by storing a scenario as a labelled budget row set plus a `ScenarioSource` protocol; no schema rewrite when the decision lands. |
 | R-5 | Provider roster (U-13); structured-output support varies | Ollama and Nebius are the reference pair; other OpenAI-compatible endpoints plug in unchanged. The adapter keeps a tool-call fallback and **drops** invalid output rather than sanitising it (PRD §8.3, item 5). |

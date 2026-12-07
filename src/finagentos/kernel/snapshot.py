@@ -24,6 +24,7 @@ kernel refuses it (see :mod:`finagentos.kernel.errors`).
 
 from __future__ import annotations
 
+import decimal
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -643,6 +644,7 @@ def snapshot_from_reader(
     dataset_batches: Mapping[str, str],
     actual_label: str | None = None,
     comparison_basis: str | None = None,
+    include_drivers: bool = True,
 ) -> Snapshot:
     """Build a kernel snapshot from explicitly selected import batches.
 
@@ -710,6 +712,43 @@ def snapshot_from_reader(
             )
         datasets.append(Dataset(label=label, kind=kind, rows=tuple(rows)))
 
+    drivers: list[DriverAssumption] = []
+    if include_drivers:
+        for record in reader.driver_assumptions():
+            if record.driver_key not in dataset_batches:
+                # A driver for an unselected dataset is not part of this
+                # snapshot; it is not silently attached to another dataset.
+                continue
+            if record.rate_minor is None:
+                raise ValueError(
+                    f"driver assumption {record.id!r} has no rate and cannot be "
+                    "used for a rate/volume decomposition"
+                )
+            code = id_to_code.get(record.account_id)
+            if code is None:
+                raise UnknownAccountError(
+                    f"driver assumption {record.id!r} references account id "
+                    f"{record.account_id!r}, which is not in the chart of accounts"
+                )
+            try:
+                quantity = Decimal(record.quantity_text)
+            except decimal.InvalidOperation as error:
+                raise ValueError(
+                    f"driver assumption {record.id!r} carries a non-decimal quantity "
+                    f"{record.quantity_text!r}"
+                ) from error
+            drivers.append(
+                DriverAssumption(
+                    assumption_id=record.id,
+                    dataset_label=record.driver_key,
+                    account_id=code,
+                    period_id=record.period_scope,
+                    quantity=quantity,
+                    rate=Money.from_minor_units(record.rate_minor, currency),
+                    unit=record.unit or "units",
+                )
+            )
+
     return build_snapshot(
         accounts=accounts,
         currency=currency,
@@ -717,4 +756,5 @@ def snapshot_from_reader(
         model_version=model_version,
         actual_label=actual_label,
         comparison_basis=comparison_basis,
+        drivers=tuple(drivers),
     )

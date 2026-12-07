@@ -34,6 +34,7 @@ from enum import StrEnum
 
 from finagentos.domain.accounts import Account, AccountType
 from finagentos.domain.money import Money
+from finagentos.domain.periods import Period
 from finagentos.kernel.snapshot import AccountValue, Snapshot
 
 __all__ = [
@@ -289,6 +290,7 @@ def pnl_lines(snapshot: Snapshot, period: str) -> PnlStatement:
             dataset or no dataset at all.
     """
     period_id = period
+    Period.from_key(period_id)
     actual_dataset = snapshot.basis(snapshot.actual_label)
     comparison_dataset = snapshot.basis(snapshot.comparison_basis)
 

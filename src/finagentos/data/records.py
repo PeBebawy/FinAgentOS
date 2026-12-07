@@ -14,6 +14,8 @@ import dataclasses
 __all__ = [
     "CellLineage",
     "ChangeEntry",
+    "ClaimRecord",
+    "ClaimReviewRecord",
     "ImportBatchRecord",
     "ImportRowRecord",
     "ModelCellRecord",
@@ -89,11 +91,20 @@ class ModelCellRecord:
     formula: str | None
     lineage_json: str
     ordinal: int
+    #: Why ``value_text`` is empty, copied verbatim from the kernel fact cell
+    #: (``zero_budget``, ``missing_actual``, ...).  ``None`` means either an
+    #: available value or a legacy pre-v3 row whose reason was never stored.
+    value_reason: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
 class CellLineage:
-    """The evidence chain of a cell, as recorded in ``lineage_json``."""
+    """The evidence chain of a cell, as recorded in ``lineage_json``.
+
+    A cell may merge rows from more than one import batch (actual + budget).
+    The single-valued fields keep the documented shape; the plural fields
+    carry the full set when the producer recorded it.
+    """
 
     import_batch_id: str | None
     source_sha256: str | None
@@ -104,6 +115,8 @@ class CellLineage:
     model_version: str
     snapshot_id: str
     state_digest: str
+    import_batch_ids: tuple[str, ...] = ()
+    source_sha256s: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -117,3 +130,40 @@ class ChangeEntry:
     entity: str
     entity_ids_json: str
     payload_digest: str
+
+
+@dataclasses.dataclass(frozen=True)
+class ClaimRecord:
+    """One durable claim and its original verification result.
+
+    Reviewer actions live in :class:`ClaimReviewRecord`; they never rewrite
+    the fields here, so the machine verification result remains auditable.
+    """
+
+    id: str
+    snapshot_id: str
+    claim_type: str
+    text: str
+    typed_json: str
+    evidence_json: str
+    status: str
+    reason_code: str | None
+    reasons_json: str
+    model_id: str | None
+    prompt_version: str | None
+    fact_pack_digest: str | None
+    verification_version: str | None
+    tool_registry_version: str | None
+    created_at: str
+
+
+@dataclasses.dataclass(frozen=True)
+class ClaimReviewRecord:
+    """One append-only reviewer action against a claim."""
+
+    id: str
+    claim_id: str
+    reviewer: str
+    decision: str
+    reason: str
+    created_at: str

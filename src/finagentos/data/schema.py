@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 #: The schema version this code knows how to read and write.
-CURRENT_SCHEMA_VERSION: Final[int] = 1
+CURRENT_SCHEMA_VERSION: Final[int] = 3
 
 _MIGRATION_1: Final[str] = """
 CREATE TABLE schema_migrations (
@@ -228,9 +228,66 @@ BEGIN
 END;
 """
 
+#: Migration 2 makes the claim ledger self-contained and append-only.
+#:
+#: * ``verification_version`` records the verifier/registry version that
+#:   produced the stored verdict (``tool_registry_version`` is kept for the
+#:   tool-registry metadata documented in ARCHITECTURE.md §6);
+#: * ``reasons_json`` records every reason code, not only the first one, so
+#:   a verification result can be replayed verbatim;
+#: * update/delete triggers make the durable ledger append-only, exactly
+#:   like ``change_log``.  Reviewer actions append to ``claim_review`` and
+#:   never overwrite the original verification result.
+_MIGRATION_2: Final[str] = """
+ALTER TABLE claim ADD COLUMN reasons_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE claim ADD COLUMN verification_version TEXT;
+
+CREATE TRIGGER claim_no_update
+BEFORE UPDATE ON claim
+BEGIN
+    SELECT RAISE(ABORT, 'claim ledger is append-only');
+END;
+
+CREATE TRIGGER claim_no_delete
+BEFORE DELETE ON claim
+BEGIN
+    SELECT RAISE(ABORT, 'claim ledger is append-only');
+END;
+
+CREATE TRIGGER claim_review_no_update
+BEFORE UPDATE ON claim_review
+BEGIN
+    SELECT RAISE(ABORT, 'claim review ledger is append-only');
+END;
+
+CREATE TRIGGER claim_review_no_delete
+BEFORE DELETE ON claim_review
+BEGIN
+    SELECT RAISE(ABORT, 'claim review ledger is append-only');
+END;
+"""
+
+#: Migration 3 records *why* a computed value is unavailable.
+#:
+#: Before v3 a persisted cell stored an empty ``value_text`` for every
+#: unavailable fact, so a ``zero_budget`` percentage read back as the generic
+#: ``missing_value``.  ``value_reason`` now carries the exact kernel reason
+#: (``zero_budget``, ``missing_actual``, ``missing_budget``, ``undefined_margin``
+#: and the other documented reason strings) verbatim.  Legacy rows keep
+#: ``NULL``: the column is nullable on purpose, because inventing a historical
+#: reason that was never recorded would be worse than a documented neutral
+#: fallback at the read boundary.
+_MIGRATION_3: Final[str] = """
+ALTER TABLE model_cell ADD COLUMN value_reason TEXT;
+"""
+
 #: Ordered migrations.  Each entry is ``(version, sql)``; the checksum of the
 #: SQL is recorded and re-verified on every open.
-MIGRATIONS: Final[tuple[tuple[int, str], ...]] = ((1, _MIGRATION_1),)
+MIGRATIONS: Final[tuple[tuple[int, str], ...]] = (
+    (1, _MIGRATION_1),
+    (2, _MIGRATION_2),
+    (3, _MIGRATION_3),
+)
 
 
 def migration_checksum(sql: str) -> str:

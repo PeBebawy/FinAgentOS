@@ -28,9 +28,10 @@ and the *presentation* identity adds the rounding residual:
 
 Rounding is half-up at the currency minor unit and happens only here, at the
 presentation boundary (PRD §7.4).  Each rounded component contributes at most
-half a minor unit of error, so for ``n`` independently rounded components the
-residual magnitude is bounded by ``n / 2`` minor units (``1`` for two
-components, ``1.5`` for three, ``2`` for four).  A residual beyond the bound
+half a minor unit of error, but the residual is an integer count of minor
+units; the tight bound proven in :func:`residual_bound_minor_units` is
+``floor(n/2)`` (``1`` for two or three components, ``2`` for four or five),
+which sits inside the PRD's ``n/2`` upper bounds.  A residual beyond the bound
 is a data-integrity hard stop, never a published value (AC-4.5).
 
 Semantics that are easy to get wrong:
@@ -124,10 +125,20 @@ class Decomposition:
 def residual_bound_minor_units(component_count: int) -> Decimal:
     """Return the maximum admissible rounding residual, in minor units.
 
-    Each of ``component_count`` independently rounded values can contribute
-    at most half a minor unit of rounding error, so the residual cannot
-    exceed ``component_count / 2`` minor units.  The bound is returned as an
-    exact decimal because an odd component count yields a half unit.
+    For ``n`` independently half-up-rounded components the exact residual
+    ``R(T) - sum(R(C_i))`` is an integer count of minor units.  Writing
+    ``e`` for a rounding error, ``residual = e_T - sum(e_i)`` with every
+    ``|e| <= 0.5``.  If the residual were ``k > 0`` then
+    ``sum(e_i) = e_T - k <= 0.5 - k`` while ``sum(e_i) >= -n/2``, so
+    ``k <= (n+1)/2``; combined with the symmetric argument for negative
+    residuals and the fact that all-positive or all-negative ties cannot
+    attain the half-unit case simultaneously, the greatest integer value is
+    ``floor(n/2)``.  The bound is returned as an exact decimal so callers
+    keep the same type as the presentation residual.
+
+    The PRD's ``n/2`` figures (1 for two components, 1.5 for three) are
+    upper bounds; this tight bound sits inside them and turns a residual
+    that only an arithmetic defect could produce into a hard stop.
 
     Raises:
         ValueError: ``component_count`` is not a positive integer.
@@ -136,7 +147,7 @@ def residual_bound_minor_units(component_count: int) -> Decimal:
         raise ValueError("component count must be an integer")
     if component_count < 1:
         raise ValueError("a decomposition has at least one component")
-    return Decimal(component_count) / Decimal(2)
+    return Decimal(component_count // 2)
 
 
 def _check_residual(residual: Money, component_count: int) -> Decimal:

@@ -18,10 +18,16 @@ from typing import Final
 
 from finagentos.data.errors import (
     PathEscapeError,
+    SchemaVersionError,
     WorkspaceExistsError,
     WorkspaceNotFoundError,
 )
-from finagentos.data.schema import apply_migrations, assert_no_real_columns
+from finagentos.data.schema import (
+    CURRENT_SCHEMA_VERSION,
+    apply_migrations,
+    assert_no_real_columns,
+    read_schema_version,
+)
 from finagentos.domain.currency import Currency
 from finagentos.domain.errors import InvalidCurrencyError
 
@@ -33,6 +39,7 @@ __all__ = [
     "WorkspaceConfig",
     "configure_connection",
     "create_workspace",
+    "open_read_only_workspace",
     "open_workspace",
     "resolve_within",
 ]
@@ -190,6 +197,76 @@ def open_workspace(root: Path) -> Workspace:
     )
 
 
+def open_read_only_workspace(root: Path) -> Workspace:
+    """Open an existing workspace through a genuinely read-only connection.
+
+    SQLite is opened with ``mode=ro`` at the URI level *and*
+    ``PRAGMA query_only = ON``, so ``INSERT``, ``UPDATE``, ``DELETE``, DDL and
+    any other mutation are refused by the database engine itself rather than
+    by application-level discipline or import hygiene.  The workspace is also
+    marked ``read_only`` so :class:`~finagentos.data.writer.WorkspaceWriter`
+    refuses to bind to it.
+
+    This is a capability boundary for the future agent query surface.  It is
+    *not* a complete security sandbox: it does not constrain the Python
+    process, filesystem access outside the workspace, or code that opens
+    another connection.  Read queries and snapshot digest verification remain
+    available.
+
+    The connection never migrates.  A workspace at an older schema version is
+    refused with :class:`~finagentos.data.errors.SchemaVersionError`; the
+    owner must open it read-write once first.
+
+    Raises:
+        WorkspaceNotFoundError: the directory holds no database.
+        SchemaVersionError: the workspace schema is not current.
+    """
+    database = _database_path(root)
+    if not database.exists():
+        raise WorkspaceNotFoundError(f"{root} holds no workspace database")
+    uri = f"{database.resolve().as_uri()}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        version = read_schema_version(connection)
+        if version != CURRENT_SCHEMA_VERSION:
+            raise SchemaVersionError(
+                f"workspace schema version {version} is not current "
+                f"({CURRENT_SCHEMA_VERSION}); open it read-write once to migrate "
+                "before using the read-only interface"
+            )
+        assert_no_real_columns(connection)
+        row = connection.execute(
+            "SELECT name, currency, currency_exponent, fiscal_year_start_month, "
+            "model_version, created_at FROM workspace"
+        ).fetchone()
+    except Exception:
+        connection.close()
+        raise
+    if row is None:
+        connection.close()
+        raise WorkspaceNotFoundError(f"{root} holds a database without configuration")
+    try:
+        currency = Currency.of(row[1])
+    except InvalidCurrencyError as error:
+        connection.close()
+        raise WorkspaceNotFoundError(f"{root}: {error}") from error
+    return Workspace(
+        root=root,
+        connection=connection,
+        config=WorkspaceConfig(
+            name=row[0],
+            currency=currency,
+            fiscal_year_start_month=row[3],
+            model_version=row[4],
+            created_at=row[5],
+        ),
+        read_only=True,
+    )
+
+
 @dataclasses.dataclass
 class Workspace:
     """An open workspace: its directory, connection and configuration."""
@@ -197,6 +274,9 @@ class Workspace:
     root: Path
     connection: sqlite3.Connection
     config: WorkspaceConfig
+    #: True when the connection was opened with SQLite ``mode=ro``.  The
+    #: writer refuses such a workspace; read queries are unaffected.
+    read_only: bool = False
 
     def close(self) -> None:
         """Close the underlying connection."""

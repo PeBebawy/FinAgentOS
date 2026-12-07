@@ -136,7 +136,7 @@ def test_presented_components_reconcile_within_the_residual_bound(
     bound = line.residual_bound_minor_units
     assert bound is not None
     assert residual_minor <= bound
-    assert bound == Decimal("1.5")
+    assert bound == Decimal("1")
 
 
 @given(

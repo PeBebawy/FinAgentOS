@@ -23,6 +23,7 @@ __all__ = [
     "CELLS_FILE",
     "LINEAGE_FILE",
     "MANIFEST_FILE",
+    "digest_matches_stored",
     "read_snapshot_files",
     "state_digest",
     "verify_snapshot_files",
@@ -49,25 +50,91 @@ _CELL_FIELDS: Final[tuple[str, ...]] = (
     "formula",
     "lineage_json",
     "ordinal",
+    "value_reason",
+)
+
+#: The pre-v3 field set.  A digest computed over this view is byte-identical
+#: to a snapshot recorded before ``value_reason`` existed, which is what lets
+#: an old workspace still recompute to ``match`` after the migration.
+_LEGACY_CELL_FIELDS: Final[tuple[str, ...]] = tuple(
+    field for field in _CELL_FIELDS if field != "value_reason"
 )
 
 
-def _cell_dict(cell: ModelCellRecord) -> dict[str, Any]:
+def _cell_dict(cell: ModelCellRecord, *, include_value_reason: bool = True) -> dict[str, Any]:
+    """Return the canonical field mapping of one cell.
+
+    ``value_reason`` is omitted when it is ``None`` so that a value that was
+    available — or a legacy cell whose reason was never recorded — serialises
+    exactly as it did before schema v3.  The digest of an untouched legacy
+    snapshot therefore does not change.
+    """
     data: dict[str, Any] = {}
     for field in _CELL_FIELDS:
+        if field == "value_reason":
+            if include_value_reason and cell.value_reason is not None:
+                data[field] = cell.value_reason
+            continue
         data[field] = getattr(cell, field)
     return data
 
 
-def state_digest(cells: list[ModelCellRecord] | tuple[ModelCellRecord, ...]) -> str:
+def _cell_from_dict(raw: dict[str, Any]) -> ModelCellRecord:
+    """Restore a cell from a stored JSON object, tolerating pre-v3 rows.
+
+    Every pre-v3 field is required (a missing one is malformed evidence);
+    ``value_reason`` is optional because a legacy ``cells.jsonl`` line never
+    carried it.
+    """
+    values: dict[str, Any] = {}
+    for field in _LEGACY_CELL_FIELDS:
+        values[field] = raw[field]
+    values["value_reason"] = raw.get("value_reason")
+    return ModelCellRecord(**values)
+
+
+def state_digest(
+    cells: list[ModelCellRecord] | tuple[ModelCellRecord, ...],
+    *,
+    include_value_reasons: bool = True,
+) -> str:
     """Return ``sha256(canonical(cells))`` over the cells sorted by key.
 
     Canonical means: cells sorted by ``cell_key``, each cell serialised by
     :func:`canonical_json_bytes` (sorted keys, LF, no floats, no locale).
+
+    Args:
+        cells: the cells to digest.
+        include_value_reasons: when false, the v3 ``value_reason`` field is
+            excluded, reproducing the exact payload of a pre-v3 snapshot.
+            Recomputation uses this view for legacy snapshots so an upgrade
+            does not report unchanged financial state as modified.
     """
     ordered = sorted(cells, key=lambda cell: cell.cell_key)
-    payload = canonical_json_bytes([_cell_dict(cell) for cell in ordered])
+    payload = canonical_json_bytes(
+        [_cell_dict(cell, include_value_reason=include_value_reasons) for cell in ordered]
+    )
     return sha256_hexdigest(payload)
+
+
+def digest_matches_stored(
+    cells: list[ModelCellRecord] | tuple[ModelCellRecord, ...],
+    stored_digest: str,
+) -> str | None:
+    """Return the digest view that reproduces ``stored_digest``, or ``None``.
+
+    A snapshot recorded before schema v3 has no ``value_reason`` in its
+    payload; a snapshot recorded at v3 includes it.  The fresh cells are the
+    same financial state in both cases, so either view is a genuine match.
+    The comparison is exact — no tolerance and no partial credit.
+    """
+    current = state_digest(cells)
+    if current == stored_digest:
+        return current
+    legacy = state_digest(cells, include_value_reasons=False)
+    if legacy == stored_digest:
+        return legacy
+    return None
 
 
 def write_snapshot_files(
@@ -120,13 +187,25 @@ def read_snapshot_files(snapshots_dir: Path, snapshot_id: str) -> dict[str, Any]
         raise SnapshotIntegrityError(
             f"snapshot {snapshot_id} is incomplete: missing {', '.join(missing)}"
         )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    cells = [
-        json.loads(line) for line in cells_path.read_text(encoding="utf-8").splitlines() if line
-    ]
-    lineage = [
-        json.loads(line) for line in lineage_path.read_text(encoding="utf-8").splitlines() if line
-    ]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise SnapshotIntegrityError(
+            f"snapshot {snapshot_id} manifest is not valid JSON: {error}"
+        ) from error
+    try:
+        cells = [
+            json.loads(line) for line in cells_path.read_text(encoding="utf-8").splitlines() if line
+        ]
+        lineage = [
+            json.loads(line)
+            for line in lineage_path.read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+    except json.JSONDecodeError as error:
+        raise SnapshotIntegrityError(
+            f"snapshot {snapshot_id} carries a malformed JSON line: {error}"
+        ) from error
     return {"manifest": manifest, "cells": cells, "lineage": lineage}
 
 
@@ -134,17 +213,25 @@ def verify_snapshot_files(snapshots_dir: Path, snapshot_id: str, state_digest_va
     """Verify a stored snapshot against its recorded ``state_digest``.
 
     Raises:
-        SnapshotIntegrityError: the recomputed digest differs, or the stored
-            file order is not sorted by ``cell_key``.
+        SnapshotIntegrityError: a file is malformed, a cell lacks a required
+            field, the recomputed digest differs, or the stored file order is
+            not sorted by ``cell_key``.
     """
     loaded = read_snapshot_files(snapshots_dir, snapshot_id)
-    keys = [cell["cell_key"] for cell in loaded["cells"]]
+    try:
+        keys = [cell["cell_key"] for cell in loaded["cells"]]
+    except (KeyError, TypeError) as error:
+        raise SnapshotIntegrityError(
+            f"snapshot {snapshot_id} carries a cell without a cell_key"
+        ) from error
     if keys != sorted(keys):
         raise SnapshotIntegrityError(f"snapshot {snapshot_id} cells are not sorted by cell_key")
-    restored = [
-        ModelCellRecord(**{field: cell[field] for field in _CELL_FIELDS})
-        for cell in loaded["cells"]
-    ]
+    try:
+        restored = [_cell_from_dict(cell) for cell in loaded["cells"]]
+    except (KeyError, TypeError) as error:
+        raise SnapshotIntegrityError(
+            f"snapshot {snapshot_id} carries a malformed cell record"
+        ) from error
     recomputed = state_digest(restored)
     if recomputed != state_digest_value:
         raise SnapshotIntegrityError(
@@ -165,16 +252,28 @@ def lineage_from_json(
         data = json.loads(lineage_json)
     except json.JSONDecodeError as error:
         raise SnapshotIntegrityError(f"cell lineage is not valid JSON: {error}") from error
+    if not isinstance(data, dict):
+        raise SnapshotIntegrityError("cell lineage is not a JSON object")
+    batch_id = data.get("import_batch_id")
+    batch_ids = tuple(str(item) for item in data.get("import_batch_ids", ()))
+    if not batch_ids and isinstance(batch_id, str) and batch_id:
+        batch_ids = (batch_id,)
+    source_sha = data.get("source_sha256")
+    source_shas = tuple(str(item) for item in data.get("source_sha256s", ()))
+    if not source_shas and isinstance(source_sha, str) and source_sha:
+        source_shas = (source_sha,)
     return CellLineage(
-        import_batch_id=data.get("import_batch_id"),
-        source_sha256=data.get("source_sha256"),
+        import_batch_id=batch_id,
+        source_sha256=source_sha,
         mapping_digest=data.get("mapping_digest"),
-        row_ids=tuple(data.get("row_ids", ())),
+        row_ids=tuple(str(item) for item in data.get("row_ids", ())),
         account_id=data.get("account_id"),
-        driver_assumption_ids=tuple(data.get("driver_assumption_ids", ())),
+        driver_assumption_ids=tuple(str(item) for item in data.get("driver_assumption_ids", ())),
         model_version=data.get("model_version", model_version),
         snapshot_id=data.get("snapshot_id", snapshot_id),
         state_digest=data.get("state_digest", state_digest_value),
+        import_batch_ids=tuple(sorted(batch_ids)),
+        source_sha256s=tuple(sorted(source_shas)),
     )
 
 

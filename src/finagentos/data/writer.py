@@ -21,7 +21,7 @@ import contextlib
 import hashlib
 import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Final
 
 from finagentos.data.errors import (
@@ -121,7 +121,15 @@ class WorkspaceWriter:
     """Append-only mutations of one open workspace."""
 
     def __init__(self, workspace: Workspace) -> None:
-        """Bind the writer to one open workspace."""
+        """Bind the writer to one open workspace.
+
+        Raises:
+            ValueError: the workspace was opened read-only.
+        """
+        if workspace.read_only:
+            raise ValueError(
+                "a read-only workspace cannot be written; open it with open_workspace()"
+            )
         self._workspace = workspace
         self._connection = workspace.connection
         self._transaction_depth = 0
@@ -465,6 +473,7 @@ class WorkspaceWriter:
         mapping_digest: str,
         created_at: str,
         actor: str,
+        manifest_extra: Mapping[str, object] | None = None,
     ) -> str:
         """Persist a versioned snapshot: SQLite rows plus the file artefacts.
 
@@ -486,67 +495,163 @@ class WorkspaceWriter:
             "created_at": created_at,
             "cell_count": len(cells),
         }
+        if manifest_extra:
+            manifest.update(dict(manifest_extra))
         manifest_json = canonical_json(manifest)
-        with self.transaction():
-            self._execute(
-                "INSERT INTO model_snapshot (id, workspace_id, model_version, "
-                "schema_versions_json, input_digest, mapping_digest, state_digest, "
-                "created_at, manifest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    header_id,
-                    workspace_id,
-                    model_version,
-                    canonical_json(schema_versions),
-                    input_digest,
-                    mapping_digest,
-                    digest,
-                    created_at,
-                    manifest_json,
-                ),
-                actor=actor,
-                now=created_at,
-                operation="record_snapshot",
-                entity="model_snapshot",
-                entity_ids=[header_id],
-            )
-            for cell in cells:
+        snapshot_dir = self._workspace.snapshots_dir / header_id
+        existed_before = snapshot_dir.exists()
+        try:
+            with self.transaction():
                 self._execute(
-                    "INSERT INTO model_cell (snapshot_id, cell_key, metric_identity, "
-                    "account_id, period_id, currency, unit_kind, unit_scale, "
-                    "comparison_basis, direction, value_text, value_minor, formula, "
-                    "lineage_json, ordinal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO model_snapshot (id, workspace_id, model_version, "
+                    "schema_versions_json, input_digest, mapping_digest, state_digest, "
+                    "created_at, manifest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        cell.snapshot_id,
-                        cell.cell_key,
-                        cell.metric_identity,
-                        cell.account_id,
-                        cell.period_id,
-                        cell.currency,
-                        cell.unit_kind,
-                        cell.unit_scale,
-                        cell.comparison_basis,
-                        cell.direction,
-                        cell.value_text,
-                        cell.value_minor,
-                        cell.formula,
-                        cell.lineage_json,
-                        cell.ordinal,
+                        header_id,
+                        workspace_id,
+                        model_version,
+                        canonical_json(schema_versions),
+                        input_digest,
+                        mapping_digest,
+                        digest,
+                        created_at,
+                        manifest_json,
                     ),
                     actor=actor,
                     now=created_at,
-                    operation="record_model_cell",
-                    entity="model_cell",
-                    entity_ids=[f"{header_id}/{cell.cell_key}"],
+                    operation="record_snapshot",
+                    entity="model_snapshot",
+                    entity_ids=[header_id],
                 )
-            snapshot_dir = self._workspace.snapshots_dir / header_id
-            try:
+                for cell in cells:
+                    self._execute(
+                        "INSERT INTO model_cell (snapshot_id, cell_key, metric_identity, "
+                        "account_id, period_id, currency, unit_kind, unit_scale, "
+                        "comparison_basis, direction, value_text, value_minor, formula, "
+                        "lineage_json, ordinal, value_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, "
+                        "?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            cell.snapshot_id,
+                            cell.cell_key,
+                            cell.metric_identity,
+                            cell.account_id,
+                            cell.period_id,
+                            cell.currency,
+                            cell.unit_kind,
+                            cell.unit_scale,
+                            cell.comparison_basis,
+                            cell.direction,
+                            cell.value_text,
+                            cell.value_minor,
+                            cell.formula,
+                            cell.lineage_json,
+                            cell.ordinal,
+                            cell.value_reason,
+                        ),
+                        actor=actor,
+                        now=created_at,
+                        operation="record_model_cell",
+                        entity="model_cell",
+                        entity_ids=[f"{header_id}/{cell.cell_key}"],
+                    )
                 write_snapshot_files(self._workspace.snapshots_dir, cells, manifest)
-            except BaseException:
-                # Roll back the rows and remove any partial artefact directory
-                # so neither side of the write half-happens.
+        except BaseException:
+            # Roll back the rows (the transaction context manager does that)
+            # and remove a directory this call created.  The commit itself can
+            # fail after the files are written, so the cleanup is outside the
+            # transaction block.  An existing directory is restored by the
+            # idempotent rewrite only when the content was identical.
+            if not existed_before:
                 shutil.rmtree(snapshot_dir, ignore_errors=True)
-                raise
+            raise
         return digest
+
+    # -- claim ledger ------------------------------------------------------
+
+    def append_claim(
+        self,
+        *,
+        claim_id: str,
+        snapshot_id: str,
+        claim_type: str,
+        text: str,
+        typed: Mapping[str, object],
+        evidence: Mapping[str, object],
+        status: str,
+        reasons: Sequence[str],
+        fact_pack_digest: str,
+        verification_version: str,
+        actor: str,
+        now: str,
+        model_id: str | None = None,
+        prompt_version: str | None = None,
+    ) -> str:
+        """Append one claim and its original verification result.
+
+        The ledger is append-only: there is no update method and the schema
+        refuses one.  ``reasons_json`` records every reason code, while
+        ``reason_code`` remains the first reason for the documented report
+        appendix.  ``verification_version`` and ``tool_registry_version``
+        both carry the verifier version so either documented reader sees the
+        same value.
+        """
+        reason_list = list(reasons)
+        with self.transaction():
+            self._execute(
+                "INSERT INTO claim (id, snapshot_id, claim_type, text, typed_json, "
+                "evidence_json, status, reason_code, reasons_json, model_id, "
+                "prompt_version, fact_pack_digest, verification_version, "
+                "tool_registry_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, "
+                "?, ?, ?, ?, ?, ?, ?)",
+                (
+                    claim_id,
+                    snapshot_id,
+                    claim_type,
+                    text,
+                    canonical_json(dict(typed)),
+                    canonical_json(dict(evidence)),
+                    status,
+                    reason_list[0] if reason_list else None,
+                    canonical_json(reason_list),
+                    model_id,
+                    prompt_version,
+                    fact_pack_digest,
+                    verification_version,
+                    verification_version,
+                    now,
+                ),
+                actor=actor,
+                now=now,
+                operation="append_claim",
+                entity="claim",
+                entity_ids=[claim_id],
+            )
+        return claim_id
+
+    def append_claim_review(
+        self,
+        *,
+        review_id: str,
+        claim_id: str,
+        reviewer: str,
+        decision: str,
+        reason: str,
+        actor: str,
+        now: str,
+    ) -> str:
+        """Append one reviewer action without touching the original result."""
+        with self.transaction():
+            self._execute(
+                "INSERT INTO claim_review (id, claim_id, reviewer, decision, reason, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (review_id, claim_id, reviewer, decision, reason, now),
+                actor=actor,
+                now=now,
+                operation="append_claim_review",
+                entity="claim_review",
+                entity_ids=[review_id],
+            )
+        return review_id
 
     # -- change log --------------------------------------------------------
 
