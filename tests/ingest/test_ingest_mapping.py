@@ -123,3 +123,78 @@ def test_required_columns_are_enforced() -> None:
     del columns["amount"]
     with pytest.raises(MappingError):
         MappingSpec.from_dict({**VALID, "columns": columns})
+
+
+def test_dimensions_are_optional_and_round_trip_sorted() -> None:
+    """A dimension mapping serialises deterministically, in name order."""
+    spec = MappingSpec.from_dict(
+        {
+            **VALID,
+            "dimensions": {
+                "vendor": "Vendor",
+                "cost_centre": "Cost centre",
+                "department": "Dept",
+                "project": "Project",
+                "region": "Region",
+            },
+        }
+    )
+    assert spec.dimensions == (
+        ("cost_centre", "Cost centre"),
+        ("department", "Dept"),
+        ("project", "Project"),
+        ("region", "Region"),
+        ("vendor", "Vendor"),
+    )
+    assert spec.to_dict()["dimensions"] == dict(spec.dimensions)
+    assert MappingSpec.from_dict(spec.to_dict()) == spec
+    assert spec.digest() != MappingSpec.from_dict(VALID).digest()
+
+
+def test_a_mapping_without_dimensions_keeps_its_legacy_serialisation() -> None:
+    """Old mapping files gain no dimension key, so their digest is stable."""
+    spec = MappingSpec.from_dict(VALID)
+    assert spec.dimensions == ()
+    assert "dimensions" not in spec.to_dict()
+    again = MappingSpec.from_dict(spec.to_dict())
+    assert again == spec
+    assert again.digest() == spec.digest()
+
+
+def test_committed_legacy_mapping_serialises_exactly_as_committed(
+    mapping_loader: Callable[[str], MappingSpec],
+) -> None:
+    """Every committed pre-dimension mapping round-trips without a new key."""
+    for path in sorted(Path("mappings").glob("*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        spec = mapping_loader(path.name)
+        assert spec.dimensions == ()
+        assert spec.to_dict() == payload
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "message"),
+    [
+        (["not", "an", "object"], "must be an object"),
+        ({"cost_centre": ""}, "non-empty source column"),
+        ({"": "Cost centre"}, "must start with a letter"),
+        ({"1bad": "Cost centre"}, "must start with a letter"),
+        ({"description": "Description"}, "reserved"),
+        ({"cost_centre": "Account code"}, "already bound"),
+        ({"a_dim": "Same", "b_dim": "Same"}, "already bound"),
+    ],
+)
+def test_invalid_dimension_definitions_are_refused(dimensions: object, message: str) -> None:
+    """Mistyped, reserved, conflicting and duplicate bindings are refused."""
+    with pytest.raises(MappingError, match=message):
+        MappingSpec.from_dict({**VALID, "dimensions": dimensions})
+
+
+def test_duplicate_dimension_key_in_a_file_is_refused(tmp_path: Path) -> None:
+    """A dimension name declared twice is refused, not last-value-wins."""
+    base = json.dumps(VALID)[:-1]
+    text = base + ', "dimensions": {"cost_centre": "A", "cost_centre": "B"}}'
+    path = tmp_path / "duplicate.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(MappingError, match="duplicate key"):
+        load_mapping(path)

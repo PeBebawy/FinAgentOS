@@ -17,14 +17,24 @@ Milestone B3 scope (docs/ARCHITECTURE.md §17):
 * :func:`state_digest` — deterministic digest of the snapshot inputs
   (NFR-13);
 * :func:`decompose` — rate/volume decomposition with an explicit
-  unexplained remainder and rounding residual (AC-4.1-AC-4.5).
+  unexplained remainder and rounding residual (AC-4.1-AC-4.5);
+* :func:`contributions` — deterministic, reconciled contribution ranking
+  with materiality aggregation and source-row drill-through (AC-5.1-AC-5.5).
 
-Contribution ranking and data quality are later B5/B4 scope and
-intentionally absent here.
+Data quality is later B4 scope and intentionally absent here.
 """
 
 from __future__ import annotations
 
+from finagentos.kernel.contributions import (
+    DEFAULT_MATERIALITY_RATE,
+    Contribution,
+    ContributionEvidence,
+    ContributionRanking,
+    RankingStatus,
+    contributions,
+    drill_through,
+)
 from finagentos.kernel.decomposition import (
     Decomposition,
     decompose,
@@ -82,9 +92,13 @@ __all__ = [
     "DATASET_KIND_ACTUAL",
     "DATASET_KIND_BUDGET",
     "DATASET_KIND_SCENARIO",
+    "DEFAULT_MATERIALITY_RATE",
     "PERCENTAGE_DECIMALS",
     "AccountValue",
     "AmbiguousDatasetError",
+    "Contribution",
+    "ContributionEvidence",
+    "ContributionRanking",
     "CurrencyConsistencyError",
     "DataIntegrityError",
     "Dataset",
@@ -101,14 +115,17 @@ __all__ = [
     "MissingReason",
     "PnlLine",
     "PnlStatement",
+    "RankingStatus",
     "Snapshot",
     "UnknownAccountError",
     "UnknownBatchError",
     "VarianceLine",
     "articulation_residual",
     "build_snapshot",
+    "contributions",
     "decompose",
     "decomposition_lines",
+    "drill_through",
     "margin_lines",
     "pnl_lines",
     "presented_percentage",

@@ -302,6 +302,43 @@ def test_input_order_does_not_change_the_result() -> None:
     ]
 
 
+def test_dimensions_are_evidence_only_for_the_digest() -> None:
+    base = KernelRow("REV-001", PERIOD, "EUR", 100000, "r1", "batch-1")
+    missing = KernelRow(
+        "REV-001", PERIOD, "EUR", 100000, "r1", "batch-1", dimensions=(("vendor", ""),)
+    )
+    tagged = KernelRow(
+        "REV-001",
+        PERIOD,
+        "EUR",
+        100000,
+        "r1",
+        "batch-1",
+        dimensions=(("vendor", "Acme"), ("cost_centre", "CC-100")),
+    )
+    reordered = KernelRow(
+        "REV-001",
+        PERIOD,
+        "EUR",
+        100000,
+        "r1",
+        "batch-1",
+        dimensions=(("cost_centre", "CC-100"), ("vendor", "Acme")),
+    )
+
+    def digest(item: KernelRow) -> str:
+        return state_digest(
+            snapshot(
+                Dataset("actual", "actual", (item,)),
+                Dataset("budget", "budget", (item,)),
+            )
+        )
+
+    assert digest(base) == digest(missing)
+    assert digest(tagged) == digest(reordered)
+    assert digest(tagged) != digest(base)
+
+
 def test_ambiguous_basis_refused_when_two_budget_datasets_exist() -> None:
     snap = snapshot(
         Dataset("actual", "actual", (row("REV-001", 100000, "r1"),)),

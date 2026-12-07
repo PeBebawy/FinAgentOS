@@ -239,6 +239,13 @@ update and delete attempts are refused by the writer API and asserted by a test 
 **Import contract.** A committed, versioned mapping file declares `schema_version`,
 `format`, `header_fingerprint` and per-role column bindings, e.g.
 `{"schema_version":"1.0.0","format":"csv","delimiter":",","encoding":"utf-8","columns":{"account":"Account code","period":"Month","amount":"Amount (EUR)","currency":"Currency"},"sign_convention":"as_provided","period_format":"YYYY-MM"}`.
+An optional `dimensions` object binds named dimensions — `cost_centre`, `vendor`,
+`department`, `project` or a custom name — to optional source columns, e.g.
+`"dimensions":{"cost_centre":"Cost centre","vendor":"Vendor"}`. Each declared
+column must exist in the source; an empty cell is a missing dimension and is
+omitted rather than stored as an empty string, while a text identifier keeps its
+leading zeros. The field is omitted when empty, so a mapping written before
+dimension support keeps its canonical serialisation and digest unchanged.
 Unknown `schema_version` fails loudly (AC-2.7); a declared 4-4-5 calendar is rejected
 with `unsupported_calendar` (U-7). Sources are opened **read-only** and may sit outside
 the workspace; every **write** path is confined to the workspace or an explicit export

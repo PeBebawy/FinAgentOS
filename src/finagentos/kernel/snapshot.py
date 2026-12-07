@@ -24,7 +24,8 @@ kernel refuses it (see :mod:`finagentos.kernel.errors`).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
@@ -82,6 +83,46 @@ _STORAGE_KINDS: Final[dict[str, str]] = {
 }
 
 
+def _normalise_dimensions(value: object) -> tuple[tuple[str, str], ...]:
+    """Return dimension pairs as a sorted, immutable tuple.
+
+    Only *available* dimension values are kept.  A JSON ``null`` and an
+    empty string mean the dimension is **missing**, not that it carries an
+    empty value, so they are omitted from the result.  Keys are unique and
+    sorted, which makes the tuple independent of import or dictionary order
+    and lets a caller distinguish a missing key (absent) from an available
+    value (present, non-empty).
+    """
+    if value is None:
+        return ()
+    if isinstance(value, Mapping):
+        raw_items: Iterable[object] = value.items()
+    elif isinstance(value, (list, tuple)):
+        raw_items = value
+    else:
+        raise ValueError(
+            f"dimensions must be a mapping or a sequence of pairs, got {type(value).__name__}"
+        )
+    pairs: dict[str, str] = {}
+    for item in raw_items:
+        if not isinstance(item, (tuple, list)) or len(item) != 2:
+            raise ValueError(f"each dimension must be a (name, value) pair, got {item!r}")
+        key, dimension_value = item
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(f"dimension name must be a non-empty string, got {key!r}")
+        if dimension_value is None or dimension_value == "":
+            continue
+        if not isinstance(dimension_value, str):
+            raise ValueError(
+                f"dimension {key!r} must carry a string value or be missing, "
+                f"got {type(dimension_value).__name__}"
+            )
+        if key in pairs:
+            raise ValueError(f"dimension {key!r} appears more than once")
+        pairs[key] = dimension_value
+    return tuple(sorted(pairs.items()))
+
+
 @dataclass(frozen=True, slots=True)
 class KernelRow:
     """One imported value as the kernel sees it.
@@ -98,6 +139,11 @@ class KernelRow:
         row_id: the stable source row id, for lineage.
         batch_id: the import batch the row belongs to, for lineage.
         source_sha256: the SHA-256 of the source file, when known.
+        dimensions: the row's imported dimension values (e.g. cost centre,
+            vendor) as sorted ``(name, value)`` pairs.  Missing dimensions
+            are absent from the tuple; they are never invented as an empty
+            string.  Dimensions never participate in a financial
+            calculation — they travel as evidence for drill-through.
     """
 
     account_id: str
@@ -107,6 +153,11 @@ class KernelRow:
     row_id: str
     batch_id: str
     source_sha256: str | None = None
+    dimensions: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        """Normalise the dimensions into a sorted, immutable tuple."""
+        object.__setattr__(self, "dimensions", _normalise_dimensions(self.dimensions))
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,9 +224,7 @@ class DriverAssumption:
         quantity = _exact_decimal(self.quantity, "driver quantity")
         object.__setattr__(self, "quantity", quantity)
         if not isinstance(self.rate, Money):
-            raise ValueError(
-                f"driver rate must be a Money amount, got {type(self.rate).__name__}"
-            )
+            raise ValueError(f"driver rate must be a Money amount, got {type(self.rate).__name__}")
 
 
 def _exact_decimal(value: object, what: str) -> Decimal:
@@ -566,6 +615,28 @@ def resolve_dataset(snapshot: Snapshot, name: str) -> Dataset:
     return snapshot.basis(name)
 
 
+def _dimensions_from_json(text: str, row_id: str) -> tuple[tuple[str, str], ...]:
+    """Parse the canonical ``dimension_json`` of one storage row.
+
+    The storage layer keeps dimensions as a canonical JSON object.  This
+    adapter never guesses a dimension: a malformed object or a non-string
+    value is refused with the source row id, and null/empty values stay
+    missing (see :func:`_normalise_dimensions`).
+    """
+    if not text:
+        return ()
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"row {row_id!r} carries invalid dimension_json: {error}") from error
+    if not isinstance(raw, dict):
+        raise ValueError(f"row {row_id!r} dimension_json must be a JSON object")
+    try:
+        return _normalise_dimensions(raw)
+    except ValueError as error:
+        raise ValueError(f"row {row_id!r}: {error}") from error
+
+
 def snapshot_from_reader(
     reader: WorkspaceReader,
     *,
@@ -634,6 +705,7 @@ def snapshot_from_reader(
                     row_id=row.row_id,
                     batch_id=batch_id,
                     source_sha256=batch.source_sha256,
+                    dimensions=_dimensions_from_json(row.dimension_json, row.row_id),
                 )
             )
         datasets.append(Dataset(label=label, kind=kind, rows=tuple(rows)))

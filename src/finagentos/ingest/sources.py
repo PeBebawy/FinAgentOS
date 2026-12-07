@@ -110,6 +110,7 @@ def read_csv_rows(data: bytes, mapping: MappingSpec) -> Iterator[SourceRow]:
         mapping.columns.period,
         mapping.columns.amount,
         mapping.columns.currency,
+        *(header for _, header in mapping.dimensions),
     ]
     mapped = [name for name in _mapped_headers(mapping) if name is not None]
     try:
@@ -212,6 +213,7 @@ def read_xlsx_rows(data: bytes, mapping: MappingSpec) -> Iterator[SourceRow]:
             mapping.columns.period,
             mapping.columns.amount,
             mapping.columns.currency,
+            *(header for _, header in mapping.dimensions),
         ]
         mapped = [name for name in _mapped_headers(mapping) if name is not None]
         _check_header(list(headers.values()), required)
@@ -272,6 +274,7 @@ def _mapped_headers(mapping: MappingSpec) -> list[str]:
             columns.currency,
             columns.row_id,
             columns.description,
+            *(header for _, header in mapping.dimensions),
         )
         if name is not None
     ]

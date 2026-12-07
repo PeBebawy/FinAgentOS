@@ -31,16 +31,22 @@ def _snapshot_payload(snapshot: Snapshot) -> dict[str, object]:
     ]
     datasets: dict[str, dict[str, object]] = {}
     for dataset in snapshot.datasets:
-        rows = [
-            {
+        rows = []
+        for row in dataset.rows:
+            payload: dict[str, object] = {
                 "account_id": row.account_id,
                 "amount_minor": row.amount_minor,
                 "batch_id": row.batch_id,
                 "period_id": row.period_id,
                 "row_id": row.row_id,
             }
-            for row in dataset.rows
-        ]
+            # Dimensions are evidence, not calculation inputs.  They are
+            # included only when available so a dimension-free snapshot keeps
+            # the digest it had before dimensions travelled through the
+            # kernel; a snapshot that carries dimensions is sensitive to them.
+            if row.dimensions:
+                payload["dimensions"] = dict(row.dimensions)
+            rows.append(payload)
         rows.sort(key=lambda item: (item["account_id"], item["period_id"], item["row_id"]))
         datasets[dataset.label] = {"kind": dataset.kind, "rows": rows}
     drivers = [

@@ -215,6 +215,11 @@ def _row_input(outcome: RowOutcome, mapping: MappingSpec, facts: WorkspaceFacts)
     result is byte-for-byte identical to :func:`canonical_json` (the
     escaping rule is shared, so the equivalence is by construction).  Any
     unexpected value type falls back to the generic canonicaliser.
+
+    The dimension object carries the row's available imported dimensions
+    **and** the preserved description under the reserved ``description``
+    key.  Missing dimensions never appear: an empty source cell is absent
+    from the object, not stored as an empty string.
     """
     row = outcome.row
     account_id = facts.account_ids[row.account_text.strip()]
@@ -225,8 +230,19 @@ def _row_input(outcome: RowOutcome, mapping: MappingSpec, facts: WorkspaceFacts)
         row.source.row_index, worksheet, cells, amount_text, mapping
     )
     description = row.description
+    dimension_pairs: list[tuple[str, str]] = [*row.dimensions]
+    if description is not None:
+        dimension_pairs.append(("description", description))
+    dimension_pairs.sort()
     dimensions_text = (
-        "{}" if description is None else f'{{"description":{canonical_json_string(description)}}}'
+        "{"
+        + ",".join(
+            f"{canonical_json_string(name)}:{canonical_json_string(value)}"
+            for name, value in dimension_pairs
+        )
+        + "}"
+        if dimension_pairs
+        else "{}"
     )
     reasons = [finding.reason.value for finding in outcome.findings]
     value: ImportRowInput = (

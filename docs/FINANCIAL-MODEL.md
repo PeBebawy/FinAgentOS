@@ -259,7 +259,66 @@ extend §1–§5 above; where they overlap, the rules above win.
 - `state_digest(snapshot)` is the SHA-256 of the canonical JSON of the
   snapshot (accounts, datasets with their rows, actual label, comparison
   basis, currency, model version) and is invariant under input-order
-  permutation (NFR-13).
+  permutation (NFR-13).  A row's imported dimension values (e.g. cost
+  centre, vendor) are included **only when present**; a dimension-free row
+  serialises exactly as it did before dimensions travelled through the
+  kernel, so existing digests are unchanged.  A snapshot that carries
+  dimensions therefore has a digest that is sensitive to them: this is the
+  only digest compatibility change relative to B5.2, and it affects only
+  inputs whose `dimension_json` is non-empty.  Dimensions are evidence, not
+  calculation inputs; they never change a financial value.
+
+### Contribution ranking (milestone B5.2)
+
+Implemented in `src/finagentos/kernel/contributions.py`.  A contribution is
+one **leaf account's** signed impact on the selected line; a derived subtotal
+is never a contribution row, so a parent total and its children cannot be
+double-counted.
+
+- **Signed impact.** A leaf selection uses its own `actual - budget`
+  variance.  Gross profit uses `+revenue` and `-COGS`; the operating result
+  uses `+revenue`, `-COGS` and `-OPEX`.  The natural account variance is kept
+  in `variance` and the line impact in `signed_contribution`, so the sign is
+  never lost.
+- **Ranking.** Descending by absolute signed impact, then account id
+  ascending, then source row id ascending (AC-5.3).  The row-id leg is the
+  smallest evidence row id behind the account, which makes the order stable
+  for account-level contributions.
+- **Materiality.** The default is PRD U-9:
+  `max(1 % of total absolute unfavourable variance, 1 minor unit)`.  The
+  basis is the sum of absolute signed impacts of the contributions classified
+  `unfavourable` by the selected line's sign rule.  A contribution is below
+  the threshold only when its absolute unrounded impact is **strictly**
+  smaller; equal to the threshold is material.  The threshold is returned
+  with the ranking so a report can print it.  `materiality_rate` and an
+  explicit `materiality_threshold` are caller arguments, not hidden policy.
+- **Top-N and "other".** `top_n` keeps the largest material contributions;
+  every below-threshold contribution and every material contribution beyond
+  `top_n` is summed **unrounded** into one signed "other" row.  It is never
+  dropped, and a zero "other" row is still emitted for reconciliation.
+- **Reconciliation.** The kernel asserts
+  `sum(signed contributions) == authoritative variance` before publishing.
+  Presentation adds
+  `R(total) = sum(R(contributions)) + R(other) + rounding_residual`; the
+  residual uses the B5.1 `n / 2` minor-unit bound and a breach is a
+  `DataIntegrityError`.  Kernel contributions are exact minor-unit amounts,
+  so the residual is normally zero.
+- **Drill-through.** Every contribution carries its account, period, actual
+  and comparison dataset labels, and the source rows (`row_id`, batch id,
+  source SHA-256, amount).  Each evidence row also carries that source row's
+  own imported dimension values (e.g. cost centre, vendor) as sorted
+  `(name, value)` pairs; a dimension missing at import is absent rather than
+  an empty string.  The ingest mapping binds each dimension name to its
+  source column, and dimension values are stored as strings so a text
+  identifier such as `00042` keeps its leading zeros.  `drill_through(ranking,
+  contribution_id)` returns that evidence and never invents a row or a
+  dimension value.
+- **Explicit states.** Missing data returns status `missing_data` with the
+  P&L reason and no rows; an exactly zero variance returns `zero_variance`
+  with no ranking (PRD §7.3 excludes neutral lines); missing source rows keep
+  the numeric contribution but report `evidence_status = "unavailable"`.
+- The ranking carries no causal explanation.  It reports signed amounts and
+  evidence only.
 
 ---
 
@@ -281,6 +340,11 @@ extend §1–§5 above; where they overlap, the rules above win.
 | Input-order independence and deterministic digest | `tests/unit/test_kernel_pnl.py`, `tests/property/test_kernel_properties.py` |
 | Kernel over the storage layer with lineage | `tests/integration/test_kernel_storage.py` |
 | Margins: defined only for positive revenue; ratios unrounded | `tests/unit/test_kernel_margins.py` |
+| Contribution ranking, signed impact and no parent double-count (AC-5.1) | `tests/unit/test_kernel_contributions.py`, `tests/golden/test_golden_contributions.py` |
+| Deterministic order and account-id tie-break (AC-5.3) | `tests/golden/test_golden_contributions.py`, `tests/property/test_contribution_properties.py` |
+| Materiality boundary and signed "other" (AC-5.4) | `tests/unit/test_kernel_contributions.py`, `tests/property/test_contribution_properties.py` |
+| Drill-through account/period/dataset/source rows and dimension values (AC-5.2) | `tests/unit/test_kernel_contributions.py`, `tests/golden/test_golden_contributions.py`, `tests/integration/test_kernel_storage.py` |
+| Missing data, zero variance and unavailable evidence | `tests/unit/test_kernel_contributions.py` |
 
 ---
 

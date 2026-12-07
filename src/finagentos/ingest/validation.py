@@ -86,6 +86,7 @@ class ParsedRow:
     currency_text: str
     description: str | None
     findings: tuple[Finding, ...]
+    dimensions: tuple[tuple[str, str], ...] = ()
     monthly_key: str | None = None
 
     @property
@@ -274,8 +275,28 @@ def normalize_row(
         currency_text=currency_text,
         description=description,
         findings=tuple(findings),
+        dimensions=_row_dimensions(cells, mapping),
         monthly_key=monthly_key,
     )
+
+
+def _row_dimensions(cells: dict[str, str], mapping: MappingSpec) -> tuple[tuple[str, str], ...]:
+    """Return a row's available dimensions as sorted ``(name, value)`` pairs.
+
+    A dimension whose cell is empty or whitespace only is **missing** and is
+    omitted entirely — never stored as an empty string, so a consumer can
+    tell "not provided" apart from "provided as blank".  Every value is a
+    string taken verbatim from the source cell (apart from surrounding
+    whitespace), so a text identifier such as ``00042`` keeps its leading
+    zeros; the value is never parsed as a number.
+    """
+    pairs: list[tuple[str, str]] = []
+    for name, header in mapping.dimensions:
+        text = cells.get(header, "")
+        value = text.strip()
+        if value:
+            pairs.append((name, value))
+    return tuple(pairs)
 
 
 def validate_rows(

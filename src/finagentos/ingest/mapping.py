@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any, Final
 
@@ -46,6 +47,15 @@ _PHASINGS: Final[frozenset[str]] = frozenset({"none", "equal_split"})
 
 _REQUIRED_ROLES: Final[frozenset[str]] = frozenset({"account", "period", "amount", "currency"})
 _OPTIONAL_ROLES: Final[frozenset[str]] = frozenset({"row_id", "description"})
+
+#: A named dimension is a lower/upper-case letter followed by letters, digits
+#: or underscores.  The shape is bounded so a dimension name is always a
+#: clean JSON key and a stable drill-through label.
+_DIMENSION_NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+#: ``description`` is stored in the same canonical object as the dimension
+#: values, so it cannot be redefined as a dimension without overwriting it.
+_RESERVED_DIMENSION_NAMES: Final[frozenset[str]] = frozenset({"description"})
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -94,6 +104,15 @@ class MappingSpec:
             cells are blocked: no owner approval exists for importing
             potentially stale cached formula results, so formula-based
             financial inputs fail safely.
+        dimensions: explicit bindings of a canonical dimension name (e.g.
+            ``cost_centre``, ``vendor``, ``department``, ``project`` or a
+            custom name) to a source column header, sorted by name.  The
+            field is optional: an old mapping without it parses to an empty
+            tuple, and its serialised form omits the key, so the mapping
+            digest of an existing file is unchanged.  A mapped column must
+            exist in the source; an empty cell means the dimension is
+            missing and is omitted from the imported row rather than stored
+            as an empty string.
     """
 
     schema_version: str
@@ -110,10 +129,16 @@ class MappingSpec:
     budget_scope: str
     phasing: str
     formula_policy: str
+    dimensions: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the mapping as the JSON-ready dictionary it round-trips."""
-        return {
+        """Return the mapping as the JSON-ready dictionary it round-trips.
+
+        ``dimensions`` is emitted only when non-empty, so a mapping written
+        before dimension support existed serialises — and therefore
+        digests — exactly as it did before.
+        """
+        payload: dict[str, Any] = {
             "schema_version": self.schema_version,
             "format": self.format_name,
             "kind": self.kind,
@@ -129,6 +154,9 @@ class MappingSpec:
             "phasing": self.phasing,
             "formula_policy": self.formula_policy,
         }
+        if self.dimensions:
+            payload["dimensions"] = dict(self.dimensions)
+        return payload
 
     def digest(self) -> str:
         """Return the SHA-256 of the mapping's canonical JSON."""
@@ -178,6 +206,7 @@ class MappingSpec:
             row_id=optional["row_id"],
             description=optional["description"],
         )
+        dimensions = _parse_dimensions(payload, columns)
         sign_convention = _enum(payload, "sign_convention", _SIGN_CONVENTIONS)
         period_format = _enum(payload, "period_format", _PERIOD_FORMATS)
         decimal_separator = _string(payload, "decimal_separator")
@@ -220,15 +249,20 @@ class MappingSpec:
             budget_scope=budget_scope,
             phasing=phasing,
             formula_policy=formula_policy,
+            dimensions=dimensions,
         )
 
 
 def load_mapping(path: Path) -> MappingSpec:
     """Load and validate a mapping JSON file.
 
+    Duplicate JSON keys are refused rather than silently resolved to the
+    last value, so a dimension name cannot be declared twice with two
+    different columns.
+
     Raises:
-        MappingError: the file is not valid JSON or the payload is not an
-            object.
+        MappingError: the file is not valid JSON, the payload is not an
+            object, or the same key is declared twice.
         MappingVersionError: the schema version is unknown.
     """
     try:
@@ -236,12 +270,77 @@ def load_mapping(path: Path) -> MappingSpec:
     except OSError as error:
         raise MappingError(f"cannot read mapping file {path}: {error}") from error
     try:
-        payload = json.loads(text)
+        payload = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
     except json.JSONDecodeError as error:
         raise MappingError(f"mapping file {path} is not valid JSON: {error}") from error
     if not isinstance(payload, dict):
         raise MappingError(f"mapping file {path} must contain a JSON object")
     return MappingSpec.from_dict(payload)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object, refusing a key that appears more than once."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise MappingError(f"mapping file declares duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+def _parse_dimensions(
+    payload: dict[str, Any],
+    columns: ColumnBindings,
+) -> tuple[tuple[str, str], ...]:
+    """Validate the optional ``dimensions`` object of a mapping.
+
+    Each entry binds a named dimension to one source column.  The result is
+    a sorted tuple, so equality, serialisation and the mapping digest are
+    independent of the declaration order in the file.
+
+    Raises:
+        MappingError: the object is mistyped, a name or column is invalid,
+            a name is reserved, or one source column is bound twice.
+    """
+    raw = payload.get("dimensions")
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise MappingError("mapping dimensions must be an object of name -> column")
+    used_headers: dict[str, str] = {}
+    for role, header in (
+        ("account", columns.account),
+        ("period", columns.period),
+        ("amount", columns.amount),
+        ("currency", columns.currency),
+        ("row_id", columns.row_id),
+        ("description", columns.description),
+    ):
+        if header is not None:
+            used_headers[header] = role
+    bindings: dict[str, str] = {}
+    for name, header in raw.items():
+        if not isinstance(name, str) or not _DIMENSION_NAME.fullmatch(name):
+            raise MappingError(
+                f"dimension name {name!r} must start with a letter and contain "
+                "only letters, digits or underscores (max 64 characters)"
+            )
+        if name in _RESERVED_DIMENSION_NAMES:
+            raise MappingError(
+                f"dimension name {name!r} is reserved for the preserved row description"
+            )
+        if not isinstance(header, str) or not header.strip():
+            raise MappingError(
+                f"dimension {name!r} must be bound to a non-empty source column header"
+            )
+        if header in used_headers:
+            raise MappingError(
+                f"column {header!r} is already bound to {used_headers[header]!r} "
+                f"and cannot also carry dimension {name!r}"
+            )
+        used_headers[header] = f"dimension {name!r}"
+        bindings[name] = header
+    return tuple(sorted(bindings.items()))
 
 
 def _string(payload: dict[str, Any], key: str) -> str:

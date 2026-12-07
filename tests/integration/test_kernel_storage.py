@@ -7,6 +7,7 @@ budget or scenario datasets (PRD §7.3).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -22,8 +23,12 @@ from finagentos.domain.periods import FiscalCalendar, Period
 from finagentos.domain.variance import Favourability
 from finagentos.kernel import (
     AmbiguousDatasetError,
+    Dataset,
     UnknownBatchError,
     articulation_residual,
+    build_snapshot,
+    contributions,
+    drill_through,
     pnl_lines,
     snapshot_from_reader,
     state_digest,
@@ -134,14 +139,20 @@ def _batch(writer, batch_id: str, kind: str, sha: str, rows) -> None:
     )
 
 
-def _row(row_id: str, account_id: str, period: str, amount_minor: int) -> ImportRowInput:
+def _row(
+    row_id: str,
+    account_id: str,
+    period: str,
+    amount_minor: int,
+    dimension_json: str = "{}",
+) -> ImportRowInput:
     return (
         row_id,
         account_id,
         period,
         "EUR",
         amount_minor,
-        "{}",
+        dimension_json,
         "{}",
         "accepted",
         [],
@@ -384,3 +395,103 @@ def test_two_actual_batches_make_the_kind_lookup_ambiguous(workspace, writer, re
     )
     feb_stmt = pnl_lines(february, "2026-02")
     assert actual_of(feb_stmt.gross_profit()).actual.amount == Decimal("400.00")
+
+
+def test_dimensions_travel_from_storage_to_contribution_drill_through(
+    workspace, writer, reader
+) -> None:
+    _seed(writer, reader)
+    _batch(
+        writer,
+        "b-actual",
+        "actual",
+        "a" * 64,
+        [
+            _row(
+                "r1",
+                "acc_rev",
+                PERIOD,
+                1_000_000,
+                '{"cost_centre":"CC-100","vendor":"Acme"}',
+            ),
+            _row("r2", "acc_rev", PERIOD, 200_000, '{"cost_centre":"CC-200"}'),
+            # Null and empty values are missing dimensions, not empty strings.
+            _row("r3", "acc_rev", PERIOD, 50_000, '{"cost_centre":null,"vendor":""}'),
+        ],
+    )
+    _batch(
+        writer,
+        "b-budget",
+        "budget",
+        "c" * 64,
+        [_row("r4", "acc_rev", PERIOD, 1_000_000, '{"vendor":"Beta"}')],
+    )
+    snap = snapshot_from_reader(
+        reader, dataset_batches={"actual": "b-actual", "budget": "b-budget"}
+    )
+
+    actual_rows = {item.row_id: item for item in snap.dataset("actual").rows}
+    assert actual_rows["r1"].dimensions == (("cost_centre", "CC-100"), ("vendor", "Acme"))
+    assert actual_rows["r2"].dimensions == (("cost_centre", "CC-200"),)
+    assert actual_rows["r3"].dimensions == ()
+    assert dict(actual_rows["r1"].dimensions)["vendor"] == "Acme"
+    assert "vendor" not in dict(actual_rows["r2"].dimensions)
+
+    ranking = contributions(snap, PERIOD, "REV-001")
+    row = drill_through(ranking, "2026-01:contribution:REV-001:REV-001")
+    actual = row.actual
+    assert actual is not None
+    assert actual.amount == Decimal("12500.00")
+    assert [(e.dataset_label, e.row_id, e.amount.amount) for e in row.evidence] == [
+        ("actual", "r1", Decimal("10000")),
+        ("actual", "r2", Decimal("2000")),
+        ("actual", "r3", Decimal("500")),
+        ("budget", "r4", Decimal("10000")),
+    ]
+    assert [e.dimension_map for e in row.evidence] == [
+        {"cost_centre": "CC-100", "vendor": "Acme"},
+        {"cost_centre": "CC-200"},
+        {},
+        {"vendor": "Beta"},
+    ]
+
+    # Dimensions are evidence, not calculation inputs: removing them leaves
+    # every value identical but changes the digest of a dimension-bearing
+    # snapshot.  A dimension-free snapshot keeps its previous digest.
+    plain = build_snapshot(
+        accounts=snap.accounts,
+        currency=snap.currency,
+        datasets=tuple(
+            Dataset(
+                dataset.label,
+                dataset.kind,
+                tuple(replace(item, dimensions=()) for item in dataset.rows),
+            )
+            for dataset in snap.datasets
+        ),
+        model_version=snap.model_version,
+        actual_label=snap.actual_label,
+        comparison_basis=snap.comparison_basis,
+    )
+    assert state_digest(plain) != state_digest(snap)
+    assert state_digest(snap) == state_digest(
+        snapshot_from_reader(reader, dataset_batches={"actual": "b-actual", "budget": "b-budget"})
+    )
+    revenue_actual = line_of(pnl_lines(snap, PERIOD), "REV-001").actual
+    assert revenue_actual is not None
+    assert revenue_actual.amount == Decimal("12500.00")
+
+
+def test_a_non_string_dimension_value_is_refused(workspace, writer, reader) -> None:
+    _seed(writer, reader)
+    _batch(
+        writer,
+        "b-actual",
+        "actual",
+        "a" * 64,
+        [
+            _row("r1", "acc_rev", PERIOD, 1_000_000, '{"cost_centre":123}'),
+        ],
+    )
+    with pytest.raises(ValueError, match="must carry a string value"):
+        snapshot_from_reader(reader, dataset_batches={"actual": "b-actual"})
