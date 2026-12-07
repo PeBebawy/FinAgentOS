@@ -216,9 +216,15 @@ def test_digest_covers_the_reason_and_keeps_a_legacy_view() -> None:
     assert state_digest([with_reason], include_value_reasons=False) == state_digest(
         [without_reason], include_value_reasons=False
     )
-    assert digest_matches_stored([with_reason], state_digest([with_reason])) == state_digest(
-        [with_reason]
-    )
+    assert digest_matches_stored(
+        [with_reason], state_digest([with_reason]), recorded_schema_version=3
+    ) == state_digest([with_reason])
     legacy_digest = state_digest([without_reason])
-    assert digest_matches_stored([with_reason], legacy_digest) == legacy_digest
-    assert digest_matches_stored([without_reason], "f" * 64) is None
+    # A snapshot recorded before v3 may still match its historical digest...
+    assert (
+        digest_matches_stored([with_reason], legacy_digest, recorded_schema_version=2)
+        == legacy_digest
+    )
+    # ...but a v3 snapshot may never be downgraded to the legacy view.
+    assert digest_matches_stored([with_reason], legacy_digest, recorded_schema_version=3) is None
+    assert digest_matches_stored([without_reason], "f" * 64, recorded_schema_version=3) is None

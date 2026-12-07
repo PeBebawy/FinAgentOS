@@ -45,6 +45,7 @@ from finagentos.data.reader import WorkspaceReader
 from finagentos.data.records import ModelCellRecord
 from finagentos.data.snapshots import (
     digest_matches_stored,
+    recorded_data_schema_version,
     verify_snapshot_files,
 )
 from finagentos.data.snapshots import (
@@ -269,7 +270,11 @@ def recompute_snapshot(workspace: Workspace, snapshot_id: str) -> RecomputeResul
         batch_metadata=batch_metadata,
         account_ids={code: account_id for account_id, code in reader.account_id_codes().items()},
     )
-    matched_digest = digest_matches_stored(fresh_cells, header.state_digest)
+    matched_digest = digest_matches_stored(
+        fresh_cells,
+        header.state_digest,
+        recorded_schema_version=recorded_data_schema_version(header.schema_versions_json),
+    )
     fresh_digest = matched_digest or storage_digest(fresh_cells)
     if matched_digest is not None and not input_changed:
         return RecomputeResult(

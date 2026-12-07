@@ -25,6 +25,7 @@ __all__ = [
     "MANIFEST_FILE",
     "digest_matches_stored",
     "read_snapshot_files",
+    "recorded_data_schema_version",
     "state_digest",
     "verify_snapshot_files",
     "write_snapshot_files",
@@ -117,20 +118,62 @@ def state_digest(
     return sha256_hexdigest(payload)
 
 
+def recorded_data_schema_version(schema_versions_json: str) -> int:
+    """Return the data schema version a snapshot recorded at write time.
+
+    The version is trustworthy recorded metadata, not an inference from the
+    cells: it is written into both the ``model_snapshot`` row and the file
+    manifest when the snapshot is first persisted.  A snapshot whose version
+    cannot be read is treated as current so the strict digest is required
+    (fail closed); a genuine legacy snapshot has no ``value_reason`` and its
+    strict digest and legacy digest are identical anyway.
+    """
+    try:
+        parsed = json.loads(schema_versions_json)
+    except (json.JSONDecodeError, TypeError):
+        return 10**9
+    if not isinstance(parsed, dict):
+        return 10**9
+    version = parsed.get("data")
+    if isinstance(version, bool) or not isinstance(version, int):
+        return 10**9
+    return version
+
+
 def digest_matches_stored(
     cells: list[ModelCellRecord] | tuple[ModelCellRecord, ...],
     stored_digest: str,
+    *,
+    recorded_schema_version: int,
 ) -> str | None:
     """Return the digest view that reproduces ``stored_digest``, or ``None``.
 
-    A snapshot recorded before schema v3 has no ``value_reason`` in its
-    payload; a snapshot recorded at v3 includes it.  The fresh cells are the
-    same financial state in both cases, so either view is a genuine match.
+    Compatibility is decided by the snapshot's **recorded** data schema
+    version, never by trying whichever view happens to match:
+
+    * a snapshot recorded at schema v3 or later is checked only against the
+      current view, which includes ``value_reason`` — a modified reason
+      therefore cannot be hidden behind a recomputed legacy digest;
+    * a snapshot recorded before v3 is additionally allowed to match the
+      legacy view, so an upgrade of an untouched historical snapshot still
+      recomputes to ``match``.
+
     The comparison is exact — no tolerance and no partial credit.
+
+    Raises:
+        ValueError: ``recorded_schema_version`` is not a positive integer.
     """
+    if (
+        isinstance(recorded_schema_version, bool)
+        or not isinstance(recorded_schema_version, int)
+        or recorded_schema_version < 1
+    ):
+        raise ValueError("recorded schema version must be a positive integer")
     current = state_digest(cells)
     if current == stored_digest:
         return current
+    if recorded_schema_version >= 3:
+        return None
     legacy = state_digest(cells, include_value_reasons=False)
     if legacy == stored_digest:
         return legacy

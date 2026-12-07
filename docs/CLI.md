@@ -132,14 +132,22 @@ CSV writes three documented tables: `variance.csv`, `claim-ledger.csv` and
 
 ```
 finagentos demo [--workspace DIR]
+finagentos agent-demo [--path DIR] [--format json]
 finagentos version
 finagentos --version
 ```
 
 `demo` runs the complete deterministic workflow in a fresh directory and is
-the recommended first command on a clean checkout. `--version` prints the
-installed package version; `version` emits the JSON envelope with the package,
-schema and verification versions.
+the recommended first command on a clean checkout. `agent-demo` runs the
+offline B10 agent demonstration: seven analyst questions answered by a
+scripted fake provider (explicitly labelled simulated), with controlled tool
+calls, independent claim verification, budget consumption and audit run ids.
+It creates the workspace with the standard demo when `--path` does not yet
+hold one. `--version` prints the installed package version; `version` emits
+the JSON envelope with the package, schema and verification versions.
+
+See `docs/AGENT.md` for the runtime, registry, provider and privacy
+documentation and `docs/B10-ACCEPTANCE.md` for the acceptance matrix.
 
 ## Determinism
 

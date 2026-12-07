@@ -21,7 +21,7 @@ from finagentos.app.materialize import materialize_cells
 from finagentos.data.reader import WorkspaceReader
 from finagentos.data.records import ModelCellRecord, SnapshotHeader
 from finagentos.data.schema import CURRENT_SCHEMA_VERSION
-from finagentos.data.snapshots import digest_matches_stored
+from finagentos.data.snapshots import digest_matches_stored, recorded_data_schema_version
 from finagentos.data.workspace import Workspace
 from finagentos.data.writer import WorkspaceWriter
 from finagentos.domain.canonical import canonical_decimal
@@ -245,7 +245,11 @@ def compute_period(
     existing = reader.snapshot(resolved_id)
     created = existing is None
     if existing is not None:
-        matched_digest = digest_matches_stored(cells, existing.state_digest)
+        matched_digest = digest_matches_stored(
+            cells,
+            existing.state_digest,
+            recorded_schema_version=recorded_data_schema_version(existing.schema_versions_json),
+        )
         if matched_digest is None:
             raise SnapshotConflictError(
                 f"snapshot {resolved_id!r} already exists with different financial content"

@@ -565,6 +565,26 @@ Both exporters are deterministic: identical inputs produce byte-identical output
 
 ---
 
+### 9.7 B10 implementation status
+
+The runtime, eight-tool registry, budget governor, provider adapter layer and
+claim-verification wiring are implemented in `src/finagentos/agent/`, with the
+trusted binding in `app/agent_service.py` and the offline demonstration in
+`demo/agent_demo.py`. `docs/AGENT.md` is the operational reference and
+`docs/B10-ACCEPTANCE.md` records the executed evidence.
+
+One integrity refinement landed with B10: snapshot digest compatibility is now
+gated on the **recorded** data schema version
+(`data.snapshots.recorded_data_schema_version`). A snapshot recorded at v3 or
+later is verified only against the strict view that includes `value_reason`; the
+reason-free legacy view is accepted only for snapshots recorded before v3. This
+preserves genuine historical digests while removing the possibility of hiding a
+modified v3 unavailable-value reason behind a recomputed legacy digest.
+
+No live provider was exercised in this implementation session; the demo uses a
+scripted fake provider and provider contract tests use a loopback test server.
+
+
 ## 10. UI architecture
 
 A single-page React app served by the local application on `127.0.0.1`, ephemeral or

@@ -1,0 +1,444 @@
+"""OpenAI-compatible provider adapter (Ollama and hosted BYOK endpoints).
+
+One request shape serves both documented providers: ``POST
+{base_url}/chat/completions`` with native tool calls and a structured JSON
+final answer.  Ollama is the default reference (loopback, no auth); a hosted
+OpenAI-compatible endpoint such as Nebius Token Factory requires explicit
+external egress and an API key supplied by the application from an
+environment variable.
+
+Nothing here is called during the implementation session: contract tests use
+an injected transport or a local test server, never a real provider.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Final
+
+from finagentos.agent.budget import TokenUsage
+from finagentos.agent.errors import AgentRequestError, ProviderError, ProviderErrorKind
+from finagentos.agent.providers.base import (
+    AssistantTurn,
+    ProviderCapabilities,
+    ProviderRequest,
+    ProviderResponse,
+    fingerprint,
+    parse_structured_answer,
+    serialise_messages,
+    serialise_tools,
+)
+from finagentos.agent.providers.http import (
+    EndpointPolicy,
+    HttpResponse,
+    HttpTransport,
+    UrllibTransport,
+    normalise_base_url,
+    redact,
+)
+from finagentos.agent.types import ToolCall
+
+__all__ = [
+    "DEFAULT_OLLAMA_BASE_URL",
+    "NEBIUS_BASE_URL",
+    "OpenAICompatibleConfig",
+    "OpenAICompatibleProvider",
+    "nebius_provider",
+    "ollama_provider",
+]
+
+DEFAULT_OLLAMA_BASE_URL: Final[str] = "http://127.0.0.1:11434/v1"
+NEBIUS_BASE_URL: Final[str] = "https://api.studio.nebius.ai/v1"
+
+#: Provider response bodies larger than this are refused unread as unusable.
+_MAX_BODY_BYTES: Final[int] = 2 * 1024 * 1024
+_MAX_ERROR_BODY_BYTES: Final[int] = 512
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAICompatibleConfig:
+    """Everything needed to reach one configured endpoint.
+
+    ``api_key`` is a runtime secret: it is excluded from ``repr`` and is
+    never written to a log, audit record or exception.  The application
+    service resolves it from the documented environment variable.
+    """
+
+    provider_id: str
+    base_url: str
+    model: str
+    api_key: str | None = field(default=None, repr=False)
+    api_key_env: str | None = "FINAGENTOS_API_KEY"
+    allow_external: bool = False
+    timeout_seconds: float = 30.0
+    max_output_tokens: int = 2048
+    capabilities: ProviderCapabilities = field(default_factory=ProviderCapabilities)
+    transport: HttpTransport | None = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Validate the configuration and build its fixed endpoint policy."""
+        for name, value in (
+            ("provider id", self.provider_id),
+            ("model", self.model),
+        ):
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(self.timeout_seconds, (int, float)) or isinstance(
+            self.timeout_seconds, bool
+        ):
+            raise ValueError("timeout_seconds must be a number")
+        if self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        if isinstance(self.max_output_tokens, bool) or not isinstance(self.max_output_tokens, int):
+            raise ValueError("max_output_tokens must be an integer")
+        if self.max_output_tokens < 1:
+            raise ValueError("max_output_tokens must be positive")
+        if self.api_key is not None and not isinstance(self.api_key, str):
+            raise ValueError("api_key must be a string or None")
+        if self.api_key_env is not None and not isinstance(self.api_key_env, str):
+            raise ValueError("api_key_env must be a string or None")
+        normalise_base_url(self.base_url)
+        # Raises when a non-loopback host is configured without egress.
+        EndpointPolicy.from_url(self.base_url, allow_external=self.allow_external)
+
+
+class OpenAICompatibleProvider:
+    """A provider adapter for the OpenAI chat-completions shape."""
+
+    def __init__(self, config: OpenAICompatibleConfig) -> None:
+        """Create the adapter from a validated configuration."""
+        self.config = config
+        self._policy = EndpointPolicy.from_url(
+            config.base_url, allow_external=config.allow_external
+        )
+        self._transport = config.transport or UrllibTransport()
+        self._url = normalise_base_url(config.base_url) + "/chat/completions"
+
+    @property
+    def name(self) -> str:
+        """Return the configured provider identifier."""
+        return self.config.provider_id
+
+    @property
+    def model_id(self) -> str:
+        """Return the configured model identifier."""
+        return self.config.model
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        """Return the declared capabilities."""
+        return self.config.capabilities
+
+    @property
+    def requires_egress(self) -> bool:
+        """Return whether the endpoint is off the local machine."""
+        return not self._policy.is_loopback
+
+    def complete(self, request: ProviderRequest) -> ProviderResponse:
+        """Execute one chat-completion call and parse the structured turn.
+
+        Raises:
+            ProviderError: authentication, rate limit, timeout, redirect,
+                unsupported capability or a malformed response.
+        """
+        if request.tools and not self.capabilities.supports_tool_calls:
+            raise ProviderError(
+                ProviderErrorKind.UNSUPPORTED_CAPABILITY,
+                f"model {self.config.model!r} does not support tool calling; "
+                "no financial analysis is attempted",
+            )
+        if request.model != self.config.model:
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE,
+                "the request model differs from the configured model identifier",
+            )
+        if self.requires_egress and not self.config.allow_external:
+            raise ProviderError(
+                ProviderErrorKind.UNAVAILABLE,
+                "external provider egress is disabled by configuration",
+            )
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.config.api_key is not None:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+        elif self.requires_egress:
+            raise ProviderError(
+                ProviderErrorKind.AUTH,
+                "the hosted provider requires an API key; none is configured",
+            )
+
+        max_tokens = request.max_output_tokens or self.config.max_output_tokens
+        if self.capabilities.max_output_tokens is not None:
+            max_tokens = min(max_tokens, self.capabilities.max_output_tokens)
+        payload: dict[str, object] = {
+            "model": self.config.model,
+            "messages": serialise_messages(request.messages),
+            "temperature": 0,
+            "max_tokens": max_tokens,
+        }
+        if request.tools:
+            payload["tools"] = serialise_tools(request.tools)
+            payload["tool_choice"] = "auto"
+        if self.capabilities.supports_json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+        self._policy.validate(self._url)
+        response = self._transport.request(
+            self._url,
+            method="POST",
+            headers=headers,
+            body=body,
+            timeout=float(self.config.timeout_seconds),
+        )
+        self._check_status(response)
+        return self._parse_response(response)
+
+    # -- response handling -------------------------------------------------
+
+    def _check_status(self, response: HttpResponse) -> None:
+        """Map an HTTP status onto a normalised provider error."""
+        status = response.status
+        if 200 <= status < 300:
+            return
+        detail = self._safe_detail(response.body)
+        if 300 <= status < 400:
+            raise ProviderError(
+                ProviderErrorKind.REDIRECT,
+                f"the provider attempted a redirect ({status}); redirects are refused",
+                status=status,
+            )
+        if status in {401, 403}:
+            raise ProviderError(
+                ProviderErrorKind.AUTH,
+                f"provider authentication failed ({status}); {detail}",
+                status=status,
+            )
+        if status == 429:
+            raise ProviderError(
+                ProviderErrorKind.RATE_LIMIT,
+                f"provider rate limit reached ({status}); {detail}",
+                retryable=True,
+                status=status,
+            )
+        if status >= 500:
+            raise ProviderError(
+                ProviderErrorKind.UNAVAILABLE,
+                f"provider is unavailable ({status}); {detail}",
+                retryable=True,
+                status=status,
+            )
+        raise ProviderError(
+            ProviderErrorKind.BAD_RESPONSE,
+            f"provider returned an unexpected status ({status}); {detail}",
+            status=status,
+        )
+
+    def _safe_detail(self, body: bytes) -> str:
+        """Return a short, secret-free description of an error body."""
+        text = body[:_MAX_ERROR_BODY_BYTES].decode("utf-8", errors="replace")
+        text = " ".join(text.split())
+        return redact(text, self.config.api_key)[:200]
+
+    def _parse_response(self, response: HttpResponse) -> ProviderResponse:
+        """Parse a successful body into a provider-neutral turn."""
+        if len(response.body) > _MAX_BODY_BYTES:
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE,
+                "provider response exceeds the documented size ceiling",
+            )
+        try:
+            parsed = json.loads(response.body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE, "provider response is not valid JSON"
+            ) from error
+        if not isinstance(parsed, dict):
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE, "provider response must be a JSON object"
+            )
+        choices = parsed.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE, "provider response carries no choices"
+            )
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if not isinstance(message, dict):
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE, "provider response carries no message"
+            )
+        content = message.get("content")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE, "provider message content must be a string"
+            )
+        tool_calls = self._tool_calls(message.get("tool_calls"))
+        usage = self._usage(parsed.get("usage"))
+        model_id = parsed.get("model")
+        if not isinstance(model_id, str) or not model_id:
+            model_id = self.config.model
+
+        if tool_calls:
+            turn = AssistantTurn(content=content, tool_calls=tuple(tool_calls))
+        else:
+            answer, claims = parse_structured_answer(content)
+            turn = AssistantTurn(content=content, text=answer, claims=claims)
+        return ProviderResponse(
+            turn=turn,
+            usage=usage,
+            model_id=model_id,
+            raw_sha256=fingerprint(
+                {
+                    "model": model_id,
+                    "content": content,
+                    "tool_calls": [
+                        {"id": call.call_id, "name": call.name, "arguments": call.arguments}
+                        for call in turn.tool_calls
+                    ],
+                    "claims": [dict(claim) for claim in turn.claims],
+                }
+            ),
+        )
+
+    def _tool_calls(self, raw: object) -> list[ToolCall]:
+        """Parse native tool calls, refusing malformed arguments."""
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE, "provider tool_calls must be a list"
+            )
+        parsed: list[ToolCall] = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE, "each tool call must be an object"
+                )
+            call_id = entry.get("id")
+            function = entry.get("function")
+            if not isinstance(call_id, str) or not call_id:
+                raise ProviderError(ProviderErrorKind.BAD_RESPONSE, "a tool call carries no id")
+            if not isinstance(function, dict):
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE, "a tool call carries no function"
+                )
+            name = function.get("name")
+            arguments_raw = function.get("arguments")
+            if not isinstance(name, str) or not isinstance(arguments_raw, str):
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "a tool call's function name or arguments are malformed",
+                )
+            try:
+                arguments = json.loads(arguments_raw)
+            except json.JSONDecodeError as error:
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "a tool call's arguments are not valid JSON",
+                ) from error
+            if not isinstance(arguments, dict):
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "a tool call's arguments must be a JSON object",
+                )
+            try:
+                parsed.append(ToolCall(call_id=call_id, name=name, arguments=arguments))
+            except AgentRequestError as error:
+                raise ProviderError(ProviderErrorKind.BAD_RESPONSE, error.message) from error
+        return parsed
+
+    @staticmethod
+    def _usage(raw: object) -> TokenUsage | None:
+        """Parse reported usage; missing figures stay ``None``."""
+        if not isinstance(raw, dict):
+            return None
+
+        def _int_or_none(key: str) -> int | None:
+            value = raw.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                return None
+            return value
+
+        return TokenUsage(
+            input_tokens=_int_or_none("prompt_tokens"),
+            output_tokens=_int_or_none("completion_tokens"),
+        )
+
+
+def ollama_provider(
+    model: str,
+    *,
+    base_url: str = DEFAULT_OLLAMA_BASE_URL,
+    supports_tool_calls: bool = True,
+    transport: HttpTransport | None = None,
+    timeout_seconds: float = 60.0,
+    model_capabilities: ProviderCapabilities | None = None,
+) -> OpenAICompatibleProvider:
+    """Build the documented local-first Ollama adapter.
+
+    The endpoint defaults to loopback.  Model capability support is explicit
+    configuration (or a caller-supplied capability record); the adapter does
+    not probe or download a model.
+    """
+    capabilities = model_capabilities or ProviderCapabilities(
+        supports_tool_calls=supports_tool_calls,
+        supports_json_mode=True,
+        reports_usage=False,
+        supports_output_limit=True,
+    )
+    return OpenAICompatibleProvider(
+        OpenAICompatibleConfig(
+            provider_id="ollama",
+            base_url=base_url,
+            model=model,
+            api_key=None,
+            api_key_env=None,
+            allow_external=False,
+            timeout_seconds=timeout_seconds,
+            max_output_tokens=2048,
+            capabilities=capabilities,
+            transport=transport,
+        )
+    )
+
+
+def nebius_provider(
+    model: str,
+    *,
+    api_key: str,
+    base_url: str = NEBIUS_BASE_URL,
+    egress_confirmed: bool = False,
+    transport: HttpTransport | None = None,
+    timeout_seconds: float = 30.0,
+) -> OpenAICompatibleProvider:
+    """Build the hosted BYOK adapter.
+
+    ``egress_confirmed`` must be set by the application after the owner has
+    explicitly approved sending financial data to this endpoint; without it
+    the configuration refuses to construct, so no request can be attempted.
+    """
+    if not egress_confirmed:
+        raise ValueError("hosted provider construction requires explicit owner egress confirmation")
+    if not api_key:
+        raise ValueError("hosted provider construction requires a non-empty API key")
+    return OpenAICompatibleProvider(
+        OpenAICompatibleConfig(
+            provider_id="nebius",
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            api_key_env="FINAGENTOS_API_KEY",
+            allow_external=True,
+            timeout_seconds=timeout_seconds,
+            max_output_tokens=2048,
+            capabilities=ProviderCapabilities(
+                supports_tool_calls=True,
+                supports_json_mode=True,
+                reports_usage=True,
+                supports_output_limit=True,
+            ),
+            transport=transport,
+        )
+    )

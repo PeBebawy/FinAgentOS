@@ -33,7 +33,7 @@ from finagentos.data.reader import WorkspaceReader
 from finagentos.data.schema import CURRENT_SCHEMA_VERSION, read_schema_version
 from finagentos.data.workspace import Workspace, create_workspace, open_workspace
 from finagentos.data.writer import WorkspaceWriter
-from finagentos.demo import run_demo
+from finagentos.demo import run_agent_demo, run_demo
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.errors import DomainError
 from finagentos.domain.money import Money
@@ -910,6 +910,44 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_agent_demo(args: argparse.Namespace) -> int:
+    """Run the deterministic offline agent demonstration."""
+    result = run_agent_demo(Path(args.path), now=args.now)
+    data = result.to_json()
+    lines = [
+        "FinAgentOS B10 offline agent demonstration",
+        "Provider: scripted-fake (simulated; not a real LLM)",
+        f"Workspace: {result.workspace_root}",
+        f"Snapshot: {result.snapshot_id}",
+        "",
+    ]
+    for scenario in result.scenarios:
+        lines.append(f"Q [{scenario.key}] {scenario.question}")
+        for name, arguments in scenario.tool_calls:
+            lines.append(f"  tool: {name} {json.dumps(arguments, sort_keys=True)}")
+        for summary in scenario.tool_summaries:
+            lines.append(f"    {summary}")
+        lines.append(f"  proposed claims: {', '.join(scenario.proposed_claims) or 'none'}")
+        for fact in scenario.verified_facts:
+            lines.append(f"  VERIFIED: {fact}")
+        for claim_id, reasons in scenario.unsupported_claims:
+            lines.append(f"  UNSUPPORTED: {claim_id} ({', '.join(reasons)})")
+        for claim_id, reasons in scenario.rejected_claims:
+            lines.append(f"  REJECTED: {claim_id} ({', '.join(reasons)})")
+        lines.append(f"  final: {scenario.final_summary}")
+        lines.append(
+            f"  budget: {scenario.model_calls} model calls, "
+            f"{scenario.tool_call_count} tool calls, "
+            f"{scenario.charged_tokens} charged tokens, "
+            f"{scenario.payload_bytes} payload bytes"
+        )
+        lines.append(f"  audit: {scenario.audit_run_id}")
+        lines.append("")
+    lines.append(f"Audit records: {result.audit_paths[0].parent}")
+    _emit(args, "agent-demo", data, lines)
+    return 0
+
+
 def _cmd_version(args: argparse.Namespace) -> int:
     """Print version and schema information."""
     data = {
@@ -1069,6 +1107,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser("demo", help="run the deterministic synthetic demo", parents=[common])
     demo.set_defaults(handler=_cmd_demo)
+
+    agent_demo = sub.add_parser(
+        "agent-demo", help="run the offline simulated agent demonstration", parents=[common]
+    )
+    agent_demo.add_argument(
+        "--path", default="agent-demo-workspace", help="workspace directory (created if absent)"
+    )
+    agent_demo.set_defaults(handler=_cmd_agent_demo)
 
     version = sub.add_parser("version", help="print version information", parents=[common])
     version.set_defaults(handler=_cmd_version)

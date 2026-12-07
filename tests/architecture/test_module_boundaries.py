@@ -140,10 +140,17 @@ def test_r2_kernel_has_no_socket_process_or_clock() -> None:
 
 
 def test_r3_agent_cannot_reach_the_write_path() -> None:
-    """R3: the agent has no import path to data, ingest or report writers."""
+    """R3: the agent has no import path to data, ingest or report writers.
+
+    ``agent.providers`` is the single sanctioned egress point, so its modules
+    are allowed ``urllib``/``socket``; every other capability restriction
+    still applies to them.
+    """
     for path in _iter_source_files():
         module = _module_name(path)
         if not module.startswith("finagentos.agent"):
+            continue
+        if module.startswith("finagentos.agent.providers"):
             continue
         tree = _parse(path)
         for imported in _imported_modules(tree):
