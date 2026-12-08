@@ -27,6 +27,7 @@ from finagentos.kernel import (
     articulation_residual,
     build_snapshot,
     pnl_lines,
+    revenue_total,
     state_digest,
 )
 
@@ -412,3 +413,29 @@ def test_statement_lines_are_in_statement_order() -> None:
         None,
         "OTH-001",
     ]
+
+
+def test_revenue_total_sums_leaf_revenue_exactly() -> None:
+    actual, budget = complete(
+        {"REV-001": 100000, "REV-002": 50000, "COGS-001": 30000, "OPEX-001": 40000},
+        {"REV-001": 90000, "REV-002": 40000, "COGS-001": 30000, "OPEX-001": 40000},
+    )
+    snap = snapshot(actual, budget)
+    stmt = pnl_lines(snap, PERIOD)
+    actual_total = revenue_total(snap, stmt, "actual")
+    budget_total = revenue_total(snap, stmt, "budget")
+    assert actual_total is not None
+    assert budget_total is not None
+    assert actual_total.amount == Decimal("1500.00")
+    assert budget_total.amount == Decimal("1300.00")
+
+
+def test_revenue_total_is_unavailable_when_a_revenue_leaf_is_missing() -> None:
+    actual, budget = complete(
+        {"REV-001": 100000, "COGS-001": 30000, "OPEX-001": 40000},
+        {"REV-001": 90000, "REV-002": 40000, "COGS-001": 30000, "OPEX-001": 40000},
+    )
+    snap = snapshot(actual, budget)
+    stmt = pnl_lines(snap, PERIOD)
+    # REV-002 has no actual rows: the total is missing, never zero.
+    assert revenue_total(snap, stmt, "actual") is None

@@ -1,0 +1,173 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html.light {
+  color-scheme: light;
+}
+
+body {
+  @apply bg-navy-950 text-slate-100 font-sans antialiased;
+}
+
+html.light body {
+  @apply bg-slate-100 text-slate-900;
+}
+
+* {
+  scrollbar-color: #334155 transparent;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+.card {
+  @apply min-w-0 rounded-lg border border-white/10 bg-navy-900/80 shadow-sm;
+}
+
+html.light .card {
+  @apply border-slate-300 bg-white;
+}
+
+.label {
+  @apply text-[11px] uppercase tracking-[0.08em] text-slate-400;
+}
+
+html.light .label {
+  color: #64748b;
+}
+
+.focusable:focus-visible {
+  @apply outline-none ring-2 ring-emerald-400 ring-offset-2 ring-offset-navy-950;
+}
+
+html.light .focusable:focus-visible {
+  @apply ring-offset-slate-100;
+}
+
+table.financial {
+  @apply w-full border-collapse text-sm;
+}
+
+table.financial th {
+  @apply sticky top-0 z-10 border-b border-white/10 bg-navy-850 px-3 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-400;
+}
+
+html.light table.financial th {
+  @apply border-slate-300 bg-slate-100 text-slate-600;
+}
+
+table.financial td {
+  @apply border-b border-white/5 px-3 py-1.5 align-middle;
+}
+
+html.light table.financial td {
+  @apply border-slate-200;
+}
+
+table.financial tr:hover td {
+  @apply bg-white/[0.03];
+}
+
+html.light table.financial tr:hover td {
+  @apply bg-slate-50;
+}
+
+.num {
+  @apply text-right tabular;
+}
+
+input,
+select,
+textarea {
+  @apply rounded border border-white/15 bg-navy-950 px-2 py-1.5 text-sm text-slate-100 placeholder:text-slate-500;
+}
+
+html.light input,
+html.light select,
+html.light textarea {
+  @apply border-slate-300 bg-white text-slate-900 placeholder:text-slate-400;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  @apply outline-none ring-2 ring-emerald-400 ring-offset-2 ring-offset-navy-950;
+}
+
+html.light input:focus-visible,
+html.light select:focus-visible,
+html.light textarea:focus-visible,
+html.light button:focus-visible,
+html.light a:focus-visible {
+  @apply ring-offset-slate-100;
+}
+
+/* Light-mode contrast: component text colours are authored for the dark
+   surface, so remap the high-lightness utility colours when the light theme
+   is active. This keeps the same markup and a single component set. */
+html.light .text-slate-50,
+html.light .text-slate-100,
+html.light .text-slate-200 {
+  color: #0f172a;
+}
+
+html.light .text-slate-300 {
+  color: #1e293b;
+}
+
+html.light .text-slate-400 {
+  color: #475569;
+}
+
+html.light .text-slate-500 {
+  color: #64748b;
+}
+
+html.light .text-emerald-100,
+html.light .text-emerald-200,
+html.light .text-emerald-300 {
+  color: #047857;
+}
+
+html.light .text-rose-200,
+html.light .text-rose-300 {
+  color: #be123c;
+}
+
+html.light .text-amber-200,
+html.light .text-amber-300 {
+  color: #b45309;
+}
+
+html.light .text-sky-200,
+html.light .text-sky-300 {
+  color: #0369a1;
+}
+
+html.light [class*="bg-navy-950"] {
+  background-color: #f8fafc !important;
+}
+
+html.light [class*="bg-navy-900"] {
+  background-color: #ffffff !important;
+}
+
+html.light [class*="bg-navy-850"] {
+  background-color: #f1f5f9 !important;
+}
+
+html.light .border-white\/10,
+html.light .border-white\/15,
+html.light .border-white\/5 {
+  border-color: #e2e8f0 !important;
+}
+

@@ -584,6 +584,28 @@ modified v3 unavailable-value reason behind a recomputed legacy digest.
 No live provider was exercised in this implementation session; the demo uses a
 scripted fake provider and provider contract tests use a loopback test server.
 
+### 9.8 B11/B12 implementation status
+
+The local HTTP API lives in `src/finagentos/api/` and the React workspace in
+`web/`, built into `src/finagentos/ui/dist/`. The API is a thin application
+layer over the existing services: it does not compute a financial value, and
+it calls the kernel/verifier/report exporters directly. The only additions to
+the kernel are `revenue_total` and `revenue_variance`, which expose exact
+revenue aggregation so an API route never performs arithmetic.
+
+Local security follows §11: loopback-only binding with an explicit Host
+allowlist, an Origin check plus a per-process token header for unsafe methods,
+no CORS headers, opaque workspace ids resolved under one server-managed root,
+measured upload caps, and provider egress disabled. Agent runs are bounded
+synchronous calls with an explicit no-cancellation contract; live providers are
+refused rather than simulated. Operational details, endpoint contracts, the
+startup procedure and the B11/B12 acceptance matrix are in
+`docs/B11-B12-API-UI.md`.
+
+No live provider was exercised in this implementation session. The browser
+validation used the deterministic synthetic workspace and a scripted provider.
+
+---
 
 ## 10. UI architecture
 

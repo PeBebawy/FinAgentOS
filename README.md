@@ -1,20 +1,19 @@
 # FinAgentOS
 
-**Status: v0.1 release candidate — deterministic financial core, locally
-verified.** FinAgentOS imports synthetic or user-supplied financial data,
-computes exact P&L, variance, margin, contribution and driver results in a
-deterministic kernel, verifies structured claims against those results, and
-exports management reports. It does not include the planned live AI agent,
-the HTTP API or the React interface yet.
+**Status: v0.2 development — deterministic financial core, bounded agent
+runtime, local HTTP API and browser workspace.**
 
-The differentiator is the trust boundary: financial values are produced by
-the kernel, never by a language model, and a claim is only `verified` when a
-deterministic verifier matches its typed fields and value against an
-authenticated snapshot.
+FinAgentOS imports financial data, computes exact P&L, variance, margin,
+contribution and driver results in a deterministic kernel, independently
+verifies structured claims against those results, runs a bounded read-only
+agent, and provides a locally hosted React workspace and management reports.
+The kernel is the only producer of financial values and the independent
+verifier is the only source of a `verified` status.
 
 See `docs/ARCHITECTURE.md` for the technical design, `docs/PRD.md` for the
-product requirements and `docs/RELEASE-READINESS.md` for the v0.1 acceptance
-matrix and known limitations.
+product requirements, `docs/AGENT.md` for the agent runtime,
+`docs/B11-B12-API-UI.md` for the local API/UI and `docs/RELEASE-READINESS.md`
+for the v0.1 acceptance matrix and known limitations.
 
 ## What v0.1 does
 
@@ -48,12 +47,13 @@ matrix and known limitations.
 
 ## What v0.1 does not do
 
-- No live AI integration, agent loop, MCP server or provider adapter.
-- No HTTP API and no React/browser UI.
+- No live AI integration: the agent runs with a scripted simulated provider
+  and a loopback/provider contract test server only.
 - No forecast, cash flow, scenario comparison, mix analysis or Excel
   round-trip.
 - No multi-currency workspace and no FX revaluation.
 - No cloud dependency, telemetry or hosted service of any kind.
+- No public static demo site yet (B13).
 
 ## Requirements
 
@@ -114,6 +114,65 @@ the generated report paths. Generated sources, reports and the database stay
 inside that workspace directory. The demo is deterministic: a second run in a
 fresh directory produces identical snapshot and report numbers.
 
+## Local browser workspace (v0.2)
+
+The API and React workspace are optional extras; the offline core still
+installs without them:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,api]"
+.\scripts\start_local.ps1          # serves http://127.0.0.1:8000/
+```
+
+Then open <http://127.0.0.1:8000/> and choose **Initialize Northwind demo**.
+The server binds loopback only, enables no provider egress and requires a
+per-process token plus an authorised Origin for state-changing requests.
+Frontend source lives in `web/`; the built bundle is served from
+`src/finagentos/ui/dist/`. See `docs/B11-B12-API-UI.md` for the endpoint list,
+security model, demo walkthrough and acceptance matrix.
+
+To change the UI:
+
+```powershell
+cd web
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+## Static public demo (B13)
+
+The same workspace can be built as a self-contained static bundle that needs no
+backend, no credential and no model:
+
+```powershell
+cd web
+npm ci
+npm run build:demo          # writes demo_site/dist
+cd ..
+.\.venv\Scripts\python.exe -m finagentos public-demo   # writes demo_site/dist/data
+.\.venv\Scripts\python.exe -m http.server 4173 --directory demo_site/dist
+```
+
+Open <http://127.0.0.1:4173/>. Every financial value is precomputed by the
+kernel at generation time and the assistant replays labelled scripted traces;
+imports, recomputation and live AI are disabled in this mode. Re-generating
+from the same source is byte-identical. This repository does not deploy the
+bundle. See `docs/B13-PUBLIC-DEMO.md`.
+
+## AI evaluation (offline)
+
+```powershell
+.\.venv\Scripts\python.exe -m finagentos eval dataset
+.\.venv\Scripts\python.exe -m finagentos eval offline --out artifacts/evaluation
+```
+
+The versioned dataset contains 24 financial questions with hand-derived
+expected values; `eval offline` exercises the scoring and verification path
+against deterministic fixtures. **No model was called**: live evaluation needs
+separate owner authorisation. See `docs/AI-EVALUATION.md`.
+
 ## Command overview
 
 ```
@@ -130,6 +189,11 @@ finagentos verify recompute --snapshot ID
 finagentos review annotate|reject --claim ID --reason TEXT
 finagentos export --period YYYY-MM --snapshot ID --actual-batch ID --budget-batch ID \
                    --export-format html|markdown|csv --out DIR
+finagentos agent-demo --path DIR
+finagentos agent-live ... --dry-run
+finagentos eval dataset|offline
+finagentos public-demo [--out demo_site/dist]
+finagentos ui [--root DIR] [--host 127.0.0.1] [--port 8000]
 finagentos version
 ```
 

@@ -29,6 +29,15 @@ dependencies = [
 finagentos = "finagentos.cli:main"
 
 [project.optional-dependencies]
+# Local HTTP API and browser workspace (B11/B12).  The offline financial core
+# installs without these: `pip install finagentos` has no web dependency.
+api = [
+  "fastapi>=0.110,<1.0",
+  "uvicorn>=0.29,<1.0",
+  "pydantic>=2.6,<3.0",
+  "python-multipart>=0.0.9,<0.1",
+  "httpx>=0.27,<1.0",
+]
 # Development dependencies: test, lint, type check, property testing.
 dev = [
   "pytest>=8.0,<9.0",
@@ -48,7 +57,7 @@ include-package-data = true
 where = ["src"]
 
 [tool.setuptools.package-data]
-finagentos = ["py.typed"]
+finagentos = ["py.typed", "ui/dist/**"]
 
 # ---------------------------------------------------------------------------
 # Pytest
@@ -96,8 +105,13 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = [
   "D100", "D101", "D102", "D103", "D104", "ANN001", "ANN201", "ANN202", "ANN003",
+  "ANN401",
 ]
 "src/finagentos/__init__.py" = ["D104"]
+# The API returns dynamic JSON envelopes by design; every value is built from
+# typed kernel output and serialised canonically, so `Any` at the HTTP edge is
+# the honest annotation rather than a missing domain type.
+"src/finagentos/api/**" = ["ANN401"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "pep257"

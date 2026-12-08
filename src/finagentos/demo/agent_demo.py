@@ -31,9 +31,50 @@ from finagentos.data.reader import WorkspaceReader
 from finagentos.data.workspace import open_read_only_workspace
 from finagentos.demo.workflow import DEMO_NOW, run_demo
 
-__all__ = ["AgentDemoResult", "AgentDemoScenario", "run_agent_demo"]
+__all__ = [
+    "AgentDemoResult",
+    "AgentDemoScenario",
+    "run_agent_demo",
+    "script_for_question",
+    "scripted_questions",
+]
 
 SIMULATED_PROVIDER: Final[str] = "scripted-fake (simulated; not a real model)"
+
+
+def _string_list(value: object) -> list[str]:
+    """Return only the string members of a JSON list field."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def scripted_questions() -> tuple[dict[str, str], ...]:
+    """Return the seven documented scripted questions for a UI."""
+    return tuple(
+        {"key": key, "question": question} for key, question, _script, _calls in _scripts()
+    )
+
+
+def script_for_question(
+    question: str,
+) -> tuple[str, str, list[ProviderResponse], tuple[tuple[str, dict[str, object]], ...]] | None:
+    """Return the scripted scenario matching a question, or ``None``.
+
+    Matching is exact after whitespace/case normalisation and an optional
+    trailing question mark.  A near-match is not accepted: the simulated
+    provider must never appear to understand an arbitrary question.
+    """
+    wanted = _normalise_question(question)
+    for key, scripted, script, calls in _scripts():
+        if _normalise_question(scripted) == wanted:
+            return key, scripted, script, calls
+    return None
+
+
+def _normalise_question(question: str) -> str:
+    """Normalise a question for exact scripted matching."""
+    return " ".join(question.strip().lower().rstrip("?").split())
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +85,7 @@ class AgentDemoScenario:
     question: str
     tool_calls: tuple[tuple[str, dict[str, object]], ...]
     tool_summaries: tuple[str, ...]
+    tool_results: tuple[dict[str, object], ...]
     proposed_claims: tuple[str, ...]
     verified_facts: tuple[str, ...]
     unsupported_claims: tuple[tuple[str, tuple[str, ...]], ...]
@@ -67,6 +109,8 @@ class AgentDemoScenario:
                 {"name": name, "arguments": arguments} for name, arguments in self.tool_calls
             ],
             "tool_summaries": list(self.tool_summaries),
+            "tool_results": [dict(result) for result in self.tool_results],
+            "kernel_observations": _string_list(self.response_json.get("kernel_observations")),
             "proposed_claims": list(self.proposed_claims),
             "verified_facts": list(self.verified_facts),
             "unsupported_claims": [
@@ -387,6 +431,19 @@ def _scenario(
         question=question,
         tool_calls=calls,
         tool_summaries=tool_summaries,
+        tool_results=tuple(
+            {
+                "call_id": result.call_id,
+                "name": result.name,
+                "version": result.version,
+                "status": result.status.value,
+                "payload_bytes": result.payload_bytes,
+                "complete": result.complete,
+                "omitted_records": result.omitted_records,
+                "error_code": result.error_code,
+            }
+            for result in run.tool_results
+        ),
         proposed_claims=tuple(claim.claim_id for claim in run.claims),
         verified_facts=tuple(fact.text for fact in response.verified_facts),
         unsupported_claims=tuple(

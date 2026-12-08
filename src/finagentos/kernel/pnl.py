@@ -44,6 +44,8 @@ __all__ = [
     "PnlStatement",
     "articulation_residual",
     "pnl_lines",
+    "revenue_total",
+    "revenue_variance",
 ]
 
 LineageTriple = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
@@ -416,3 +418,49 @@ def articulation_residual(statement: PnlStatement, side: str) -> Decimal | None:
         )
         total += sign * value.amount
     return total - operating_value.amount
+
+
+def revenue_variance(snapshot: Snapshot, statement: PnlStatement) -> Money | None:
+    """Return the exact actual-minus-budget revenue variance, or ``None``.
+
+    The variance is unavailable when either side's revenue total is
+    unavailable; it is never substituted with zero.
+    """
+    actual = revenue_total(snapshot, statement, "actual")
+    budget = revenue_total(snapshot, statement, "budget")
+    if actual is None or budget is None:
+        return None
+    return Money(actual.amount - budget.amount, snapshot.currency)
+
+
+def revenue_total(
+    snapshot: Snapshot, statement: PnlStatement, side: str = "actual"
+) -> Money | None:
+    """Return the summed revenue of one statement side, exactly.
+
+    Revenue is the sum of the leaf revenue lines on the requested side.  A
+    missing leaf input makes the total unavailable — never zero — and an empty
+    revenue chart is likewise unavailable rather than a fabricated zero.
+
+    Args:
+        snapshot: the snapshot the statement was computed from (its currency
+            is the exact money currency).
+        statement: the P&L statement of one period.
+        side: ``"actual"`` or ``"budget"``.
+
+    Raises:
+        ValueError: the side name is not ``actual`` or ``budget``.
+    """
+    if side not in ("actual", "budget"):
+        raise ValueError(f"side must be 'actual' or 'budget', got {side!r}")
+    total = Decimal(0)
+    found = False
+    for line in statement.lines:
+        if line.kind is not LineKind.LEAF or line.account_type != AccountType.REVENUE.value:
+            continue
+        value = line.actual if side == "actual" else line.budget
+        if value is None:
+            return None
+        total += value.amount
+        found = True
+    return Money(total, snapshot.currency) if found else None

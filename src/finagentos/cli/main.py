@@ -927,6 +927,11 @@ def _cmd_agent_demo(args: argparse.Namespace) -> int:
             lines.append(f"  tool: {name} {json.dumps(arguments, sort_keys=True)}")
         for summary in scenario.tool_summaries:
             lines.append(f"    {summary}")
+        observations = scenario.to_json().get("kernel_observations")
+        if isinstance(observations, list):
+            for observation in observations:
+                if isinstance(observation, str):
+                    lines.append(f"    observed: {observation}")
         lines.append(f"  proposed claims: {', '.join(scenario.proposed_claims) or 'none'}")
         for fact in scenario.verified_facts:
             lines.append(f"  VERIFIED: {fact}")
@@ -945,6 +950,315 @@ def _cmd_agent_demo(args: argparse.Namespace) -> int:
         lines.append("")
     lines.append(f"Audit records: {result.audit_paths[0].parent}")
     _emit(args, "agent-demo", data, lines)
+    return 0
+
+
+def _cmd_eval_dataset(args: argparse.Namespace) -> int:
+    """Validate a versioned evaluation dataset and report its contents."""
+    from finagentos.evaluation.dataset import (
+        canonical_dataset_digest,
+        default_dataset_path,
+        load_dataset,
+    )
+
+    repository_root = Path(__file__).resolve().parents[3]
+    path = Path(args.dataset) if args.dataset else default_dataset_path(repository_root)
+    dataset = load_dataset(path)
+    categories: dict[str, int] = {}
+    for scenario in dataset.scenarios:
+        categories[scenario.category] = categories.get(scenario.category, 0) + 1
+    data = {
+        "dataset_id": dataset.dataset_id,
+        "dataset_version": dataset.dataset_version,
+        "scenarios": len(dataset.scenarios),
+        "required_facts": dataset.required_fact_total,
+        "categories": dict(sorted(categories.items())),
+        "digest": canonical_dataset_digest(dataset),
+    }
+    lines = [
+        f"Dataset {dataset.dataset_id} v{dataset.dataset_version}",
+        f"Scenarios: {len(dataset.scenarios)} | required facts: {dataset.required_fact_total}",
+        "Categories: "
+        + ", ".join(f"{name} ({count})" for name, count in sorted(categories.items())),
+        f"Digest: {data['digest']}",
+    ]
+    _emit(args, "eval-dataset", data, lines)
+    return 0
+
+
+def _cmd_eval_offline(args: argparse.Namespace) -> int:
+    """Run the dataset against deterministic offline fixtures (no model)."""
+    from finagentos.demo import run_demo
+    from finagentos.evaluation.dataset import default_dataset_path, load_dataset
+    from finagentos.evaluation.fixtures import fixture_factory
+    from finagentos.evaluation.harness import evaluate_dataset, write_evaluation
+
+    repository_root = Path(__file__).resolve().parents[3]
+    dataset_path = Path(args.dataset) if args.dataset else default_dataset_path(repository_root)
+    dataset = load_dataset(dataset_path)
+    output = Path(args.out).expanduser()
+    workspace = Path(args.path).expanduser()
+
+    demo = run_demo(workspace)
+    outputs: dict[str, Any] = {}
+    lines: list[str] = []
+    for behaviour in ("oracle", "adversary"):
+        if behaviour == "adversary":
+            only = [
+                scenario.scenario_id for scenario in dataset.scenarios if scenario.probe is not None
+            ]
+        else:
+            # The honest baseline does not submit a known-false probe claim;
+            # the adversarial subset is measured by its own fixture above.
+            only = [
+                scenario.scenario_id for scenario in dataset.scenarios if scenario.probe is None
+            ]
+        run = evaluate_dataset(
+            dataset,
+            root=workspace,
+            snapshot_id=demo.snapshot_id,
+            provider_factory=fixture_factory(behaviour),
+            mode="offline-fixture",
+            scenario_ids=only,
+        )
+        target = write_evaluation(run, output / f"{dataset.dataset_id}.{behaviour}.json")
+        summary = run.summary
+        outputs[behaviour] = {
+            "mode": run.mode,
+            "summary": summary,
+            "result_path": str(target),
+        }
+        facts = summary["required_facts"]
+        claim_counts = summary["claims"]
+        coverage = facts.get("required_coverage_pooled") if isinstance(facts, dict) else None
+        pass_rate = (
+            claim_counts.get("verification_pass_rate_pooled")
+            if isinstance(claim_counts, dict)
+            else None
+        )
+        completed = summary["tasks_completed"]
+        total = summary["scenarios"]
+        lines.extend(
+            [
+                f"Fixture {behaviour}: {completed}/{total} complete",
+                f"  required-fact coverage (pooled): {coverage}",
+                f"  claim verification pass rate (pooled): {pass_rate}",
+                f"  result: {target}",
+            ]
+        )
+    data = {
+        "dataset_id": dataset.dataset_id,
+        "dataset_version": dataset.dataset_version,
+        "snapshot_id": demo.snapshot_id,
+        "fixtures": outputs,
+        "live_model_executed": False,
+    }
+    lines.append("No model was called: these are deterministic fixtures, not model results.")
+    _emit(args, "eval-offline", data, lines)
+    return 0
+
+
+def _cmd_agent_live(args: argparse.Namespace) -> int:
+    """Run one owner-authorised live-provider question (explicit egress gate)."""
+    from finagentos.agent.budget import BudgetLimits
+    from finagentos.agent.providers.configuration import build_live_provider, from_environment
+    from finagentos.agent.runtime import AgentRuntime
+    from finagentos.agent.types import AgentQuestion, AgentRequest
+    from finagentos.app.agent_service import (
+        build_agent_session,
+        open_agent_context,
+        persist_agent_run,
+    )
+
+    if not args.confirm_live and not args.dry_run:
+        raise UsageError(
+            "pass --confirm-live after the owner approves the endpoint and data set",
+            code="E_LIVE_CONFIRMATION",
+        )
+    if args.dry_run:
+        return _agent_live_dry_run(args)
+    try:
+        settings = from_environment()
+    except ValueError as error:
+        raise UsageError(str(error), code="E_LIVE_CONFIGURATION") from error
+    if settings is None:
+        raise UsageError(
+            "no live provider is configured in the environment", code="E_LIVE_CONFIGURATION"
+        )
+
+    root = Path(args.path).expanduser()
+    try:
+        provider = build_live_provider(settings)
+    except ValueError as error:
+        raise UsageError(str(error), code="E_LIVE_CONFIGURATION") from error
+
+    limits = BudgetLimits(
+        max_model_calls=settings.max_model_calls,
+        max_tool_calls=settings.max_tool_calls,
+        max_tokens=settings.max_tokens,
+        max_wall_seconds=settings.max_wall_seconds,
+    )
+    with open_agent_context(root, args.snapshot, period=args.period) as context:
+        session = build_agent_session(
+            context,
+            session_id="live-test-1",
+            provider_name=settings.provider_id,
+            model_id=settings.model,
+            external_egress_enabled=settings.allow_external,
+            limits=limits,
+        )
+        run = AgentRuntime().run(
+            AgentRequest("request-live-test-1", AgentQuestion(args.question)),
+            session,
+            context,
+            provider,
+            started_at=args.now,
+            finished_at=args.now,
+        )
+    path = persist_agent_run(root, run, actor="cli", now=args.now)
+    audit = run.audit.to_json()
+    raw_budget = audit.get("budget")
+    budget: dict[str, Any] = raw_budget if isinstance(raw_budget, dict) else {}
+    data = {
+        "provider": settings.provider_id,
+        "model": settings.model,
+        "endpoint_host": settings.endpoint_host,
+        "egress": "enabled" if settings.allow_external else "loopback-only",
+        "snapshot_id": args.snapshot,
+        "stop_reason": run.response.status.value,
+        "response": run.response.to_json(),
+        "budget": budget,
+        "audit_path": str(path),
+    }
+    lines = [
+        f"Live provider: {settings.provider_id} ({settings.endpoint_host})",
+        f"Model: {settings.model}",
+        f"Stop reason: {run.response.status.value}",
+        f"Verified facts: {len(run.response.verified_facts)}",
+        f"Budget: {budget.get('model_calls', '?')} model calls, "
+        f"{budget.get('tool_calls', '?')} tool calls, "
+        f"{budget.get('charged_tokens', '?')} charged tokens",
+        f"Audit: {path}",
+    ]
+    _emit(args, "agent-live", data, lines)
+    return 0
+
+
+def _agent_live_dry_run(args: argparse.Namespace) -> int:
+    """Inspect a live provider configuration without contacting any endpoint."""
+    from finagentos.agent.providers.configuration import describe_live_provider, from_environment
+    from finagentos.app.agent_service import open_agent_context
+
+    try:
+        settings = from_environment()
+    except ValueError as error:
+        raise UsageError(str(error), code="E_LIVE_CONFIGURATION") from error
+
+    description = describe_live_provider(settings)
+    context: dict[str, object] = {}
+    with open_agent_context(
+        Path(args.path).expanduser(), args.snapshot, period=args.period
+    ) as opened:
+        context = {
+            "snapshot_id": opened.snapshot_id,
+            "period": opened.period,
+            "currency": opened.currency,
+            "comparison_basis": opened.comparison_basis,
+            "state_digest": opened.state_digest,
+        }
+    data: dict[str, Any] = {
+        "dry_run": True,
+        "network_attempted": False,
+        "model_request_sent": False,
+        "provider": description,
+        "financial_context": context,
+        "question": args.question,
+    }
+    lines = [
+        "DRY RUN — no endpoint was contacted and no model was called.",
+        f"Provider configured: {'yes' if description['configured'] else 'no'}",
+    ]
+    if settings is not None:
+        data["credential_required"] = settings.api_key_env
+        data["credential_present"] = bool(os.environ.get(settings.api_key_env or "", "").strip())
+        lines.extend(
+            [
+                f"Provider: {settings.provider_id} | model: {settings.model}",
+                f"Endpoint host: {settings.endpoint_host} | egress: "
+                f"{'enabled' if settings.allow_external else 'loopback-only'}",
+                "Limits: "
+                f"{settings.max_model_calls} model calls, {settings.max_tool_calls} tool calls, "
+                f"{settings.max_tokens} tokens, {settings.max_wall_seconds:g} s wall clock",
+                f"Credential variable: {settings.api_key_env or 'none'} "
+                f"(present: {'yes' if data['credential_present'] else 'no'}; value never read)",
+            ]
+        )
+    lines.extend(
+        [
+            f"Financial context: {context['snapshot_id']} | period {context['period']} | "
+            f"{context['currency']} | digest {str(context['state_digest'])[:16]}…",
+            "To execute, the owner must approve the provider, endpoint, model and usage, then "
+            "rerun without --dry-run and with --confirm-live.",
+        ]
+    )
+    _emit(args, "agent-live-dry-run", data, lines)
+    return 0
+
+
+def _cmd_public_demo(args: argparse.Namespace) -> int:
+    """Generate the B13 static public-demo fixture from the deterministic core."""
+    from finagentos.demo.public_demo import PUBLIC_DEMO_PERIODS, build_public_demo
+
+    periods = tuple(item.strip() for item in args.periods.split(",") if item.strip())
+    if not periods:
+        raise UsageError("at least one reporting period is required", code="E_USAGE")
+    result = build_public_demo(
+        Path(args.out).expanduser(),
+        periods=periods or PUBLIC_DEMO_PERIODS,
+        workspace_root=None if args.build_root is None else Path(args.build_root).expanduser(),
+    )
+    data = {
+        "schema_version": "1.0.0",
+        "fixture_kind": "precomputed-static-demo",
+        "fixture": str(result.fixture_path),
+        "snapshot_id": result.snapshot_id,
+        "state_digest": result.state_digest,
+        "periods": list(result.periods),
+        "scenarios": result.scenarios,
+        "reports": [str(path) for path in result.report_files],
+        "network_access": "none",
+        "ai_provider": "none",
+    }
+    lines = [
+        f"Public demo fixture: {result.fixture_path}",
+        f"Snapshot: {result.snapshot_id} ({result.state_digest[:16]}…)",
+        f"Periods: {', '.join(result.periods)} | scripted scenarios: {result.scenarios}",
+        f"Reports: {len(result.report_files)} files under data/reports/",
+        "No model was called and no network connection was opened.",
+    ]
+    _emit(args, "public-demo", data, lines)
+    return 0
+
+
+def _cmd_ui(args: argparse.Namespace) -> int:
+    """Start the local browser workspace on loopback only."""
+    from finagentos.api import create_app
+    from finagentos.api.config import ApiConfig
+
+    root = Path(args.root).expanduser()
+    mappings = Path("mappings")
+    cfg = ApiConfig(
+        workspace_root=root,
+        host=args.host,
+        port=args.port,
+        mappings_dir=mappings if mappings.is_dir() else None,
+    )
+    app = create_app(cfg)
+    print(f"FinAgentOS local workspace: http://{cfg.host}:{cfg.port}/")
+    print("Loopback only. No provider egress is enabled. Press Ctrl+C to stop.")
+    import uvicorn
+
+    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
     return 0
 
 
@@ -1116,6 +1430,69 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     agent_demo.set_defaults(handler=_cmd_agent_demo)
 
+    agent_live = sub.add_parser(
+        "agent-live",
+        help="run one owner-authorised live-provider question "
+        "(requires explicit environment configuration)",
+        parents=[common],
+    )
+    agent_live.add_argument("--path", required=True, help="workspace directory")
+    agent_live.add_argument("--snapshot", required=True, help="persisted snapshot id")
+    agent_live.add_argument("--period", default=None, help="financial period (YYYY-MM)")
+    agent_live.add_argument("--question", required=True, help="financial question")
+    agent_live.add_argument(
+        "--confirm-live",
+        action="store_true",
+        help="acknowledge that this call may leave the machine and send synthetic demo data only",
+    )
+    agent_live.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="validate the approved configuration and financial context without any network call",
+    )
+    agent_live.set_defaults(handler=_cmd_agent_live)
+
+    evaluation = sub.add_parser("eval", help="AI evaluation dataset tooling", parents=[common])
+    evaluation_sub = evaluation.add_subparsers(dest="eval_command", required=True)
+    eval_dataset = evaluation_sub.add_parser(
+        "dataset", help="validate the versioned evaluation dataset", parents=[common]
+    )
+    eval_dataset.add_argument("--dataset", default=None, help="dataset JSON path")
+    eval_dataset.set_defaults(handler=_cmd_eval_dataset)
+    eval_offline = evaluation_sub.add_parser(
+        "offline",
+        help="run the dataset against deterministic offline fixtures (no model)",
+        parents=[common],
+    )
+    eval_offline.add_argument("--dataset", default=None, help="dataset JSON path")
+    eval_offline.add_argument(
+        "--path", default="evaluation-workspace", help="workspace directory (created if absent)"
+    )
+    eval_offline.add_argument("--out", default="artifacts/evaluation", help="result directory")
+    eval_offline.set_defaults(handler=_cmd_eval_offline)
+
+    public_demo = sub.add_parser(
+        "public-demo",
+        help="generate the static public-demo fixture (B13) from the deterministic core",
+        parents=[common],
+    )
+    public_demo.add_argument("--out", default="demo_site/dist", help="output directory")
+    public_demo.add_argument(
+        "--periods", default="2026-10,2026-11", help="comma-separated reporting periods"
+    )
+    public_demo.add_argument(
+        "--build-root",
+        default=None,
+        help="optional isolated build workspace parent (a temporary directory is used by default)",
+    )
+    public_demo.set_defaults(handler=_cmd_public_demo)
+
+    ui = sub.add_parser("ui", help="start the local browser workspace", parents=[common])
+    ui.add_argument("--root", default="finagentos-workspaces", help="workspace root directory")
+    ui.add_argument("--host", default="127.0.0.1", help="loopback host only")
+    ui.add_argument("--port", type=int, default=8000, help="local port")
+    ui.set_defaults(handler=_cmd_ui)
+
     version = sub.add_parser("version", help="print version information", parents=[common])
     version.set_defaults(handler=_cmd_version)
     return parser
@@ -1129,6 +1506,8 @@ def _command_name(args: argparse.Namespace) -> str:
         return f"drivers {args.drivers_command}"
     if args.command == "verify":
         return f"verify {args.verify_command}"
+    if args.command == "eval":
+        return f"eval {args.eval_command}"
     if args.command == "review":
         return f"review {args.review_command}"
     if args.command in ("actuals", "budget"):

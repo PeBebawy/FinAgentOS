@@ -64,6 +64,12 @@ id_ed25519*
 *_rsa.pem
 
 # --- Workspace / local runtime data ---------------------------------------
+# Default runtime workspace root: `finagentos ui` / `start_local.*` write
+# per-workspace SQLite databases, imported CSV sources, generated reports and
+# snapshot artefacts here.  Root-anchored so only the runtime directory at the
+# repository root is ignored; committed synthetic fixtures live in
+# `src/finagentos/demo/` and `mappings/` and stay tracked.
+/finagentos-workspaces/
 workspace/
 workspaces/
 *.sqlite

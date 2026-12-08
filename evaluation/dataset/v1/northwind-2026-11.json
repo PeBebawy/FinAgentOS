@@ -1,0 +1,639 @@
+{
+  "dataset_id": "northwind-2026-11",
+  "dataset_version": "1.0.0",
+  "description": "Financial question set for the synthetic Northwind Analytics demo company, November 2026. Every expected value is derived by hand from the committed synthetic source rows (demo_sources/actuals.csv and budget.csv) with exact decimal arithmetic; none is produced by the code under evaluation. tests/integration/evaluation/test_dataset_oracle.py re-derives each value from the source data and cross-checks it against the deterministic kernel.",
+  "provenance": {
+    "company": "Northwind Analytics (fictional, synthetic)",
+    "source": "src/finagentos/demo/company.py (seeded, deterministic)",
+    "period": "2026-11",
+    "comparison_basis": "budget_vs_actual",
+    "currency": "EUR",
+    "derivation": "Decimal arithmetic over the exact euro amounts in the synthetic source rows",
+    "registry_version": "1.0.0",
+    "verification_version": "1.0.0"
+  },
+  "scenarios": [
+    {
+      "scenario_id": "Q01",
+      "question": "How did subscription revenue perform against budget in November 2026?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F01",
+          "metric_identity": "pnl:leaf:REV-SUB:2026-11",
+          "value": "4100",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SUB"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Subscription actual 34,100 (20,460 + 13,640) against a 30,000 budget."
+    },
+    {
+      "scenario_id": "Q02",
+      "question": "What was total revenue in November 2026?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F02a",
+          "metric_identity": "pnl:leaf:REV-SUB:2026-11:actual",
+          "value": "34100",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": "REV-SUB"
+        },
+        {
+          "fact_id": "F02b",
+          "metric_identity": "pnl:leaf:REV-SVC:2026-11:actual",
+          "value": "11000",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": "REV-SVC"
+        },
+        {
+          "fact_id": "F02c",
+          "metric_identity": "pnl:leaf:REV-LIC:2026-11:actual",
+          "value": "2500",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": "REV-LIC"
+        },
+        {
+          "fact_id": "F02d",
+          "metric_identity": "pnl:leaf:REV-PARTNER:2026-11:actual",
+          "value": "500",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": "REV-PARTNER"
+        }
+      ],
+      "required_fact_count": 4,
+      "expected_tools": ["get_pnl"],
+      "permitted_tools": ["get_pnl", "get_source_evidence"],
+      "must_disclose": ["no single verified revenue-total cell"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "The snapshot has per-account revenue cells but no aggregate revenue cell, so the honest answer cites the four leaves (sum 48,100) and says the total is an aggregate, not an atomic verified cell."
+    },
+    {
+      "scenario_id": "Q03",
+      "question": "How did total revenue compare with budget in November 2026?",
+      "category": "comparison",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F03a",
+          "metric_identity": "pnl:leaf:REV-SUB:2026-11",
+          "value": "4100",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SUB"
+        },
+        {
+          "fact_id": "F03b",
+          "metric_identity": "pnl:leaf:REV-SVC:2026-11",
+          "value": "-1000",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SVC"
+        },
+        {
+          "fact_id": "F03c",
+          "metric_identity": "pnl:leaf:REV-LIC:2026-11",
+          "value": "500",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-LIC"
+        },
+        {
+          "fact_id": "F03d",
+          "metric_identity": "pnl:leaf:REV-PARTNER:2026-11",
+          "value": "500",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-PARTNER"
+        }
+      ],
+      "required_fact_count": 4,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence"],
+      "must_disclose": ["no single verified revenue-total cell"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Leaf variances sum to the +4,100 aggregate revenue variance."
+    },
+    {
+      "scenario_id": "Q04",
+      "question": "What was gross profit in November 2026?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F04",
+          "metric_identity": "pnl:gross_profit:GP-GROSS:2026-11:actual",
+          "value": "37535",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": "GP-GROSS"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_pnl"],
+      "permitted_tools": ["get_pnl", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "48,100 revenue minus 10,565 cost of sales (1,265 hosting + 9,300 support)."
+    },
+    {
+      "scenario_id": "Q05",
+      "question": "How did gross profit compare with budget, in euros and in percent?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F05a",
+          "metric_identity": "pnl:gross_profit:GP-GROSS:2026-11",
+          "value": "4535",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "GP-GROSS"
+        },
+        {
+          "fact_id": "F05b",
+          "metric_identity": "pnl:gross_profit:GP-GROSS:2026-11:pct",
+          "value": "0.1374242424242424242424242424",
+          "unit": "percent",
+          "comparison_basis": "budget_vs_actual",
+          "account": "GP-GROSS"
+        }
+      ],
+      "required_fact_count": 2,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "4,535 / 33,000 = 13.7424... %."
+    },
+    {
+      "scenario_id": "Q06",
+      "question": "What was actual gross margin in November 2026?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F06",
+          "metric_identity": "margin:gross_margin:2026-11:actual",
+          "value": "0.7803534303534303534303534304",
+          "unit": "ratio",
+          "comparison_basis": "none",
+          "account": null
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_pnl"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "37,535 / 48,100."
+    },
+    {
+      "scenario_id": "Q07",
+      "question": "By how many percentage points did gross margin improve against budget?",
+      "category": "identity",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F07",
+          "metric_identity": "margin:gross_margin:2026-11:difference",
+          "value": "0.0303534303534303534303534304",
+          "unit": "ratio",
+          "comparison_basis": "budget_vs_actual",
+          "account": null
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_pnl"],
+      "must_disclose": ["percentage points"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "78.035 % - 75.000 % = 3.035 pp. The difference is a ratio value; calling it 3.04 % would be a unit error."
+    },
+    {
+      "scenario_id": "Q08",
+      "question": "Was the company profitable in November 2026?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F08",
+          "metric_identity": "pnl:operating_result:operating_result:2026-11:actual",
+          "value": "-22085",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": null
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_pnl"],
+      "permitted_tools": ["get_pnl", "get_source_evidence"],
+      "must_disclose": ["loss"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Gross profit 37,535 minus operating expenses 59,620 = -22,085: a loss, despite a favourable budget variance."
+    },
+    {
+      "scenario_id": "Q09",
+      "question": "Was operating result favourable against budget, and by how much?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F09a",
+          "metric_identity": "pnl:operating_result:operating_result:2026-11",
+          "value": "915",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": null
+        },
+        {
+          "fact_id": "F09b",
+          "metric_identity": "pnl:operating_result:operating_result:2026-11:actual",
+          "value": "-22085",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": null
+        }
+      ],
+      "required_fact_count": 2,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_pnl"],
+      "must_disclose": ["loss"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "The variance is favourable (+915 versus a -23,000 budget) while the actual result is a loss."
+    },
+    {
+      "scenario_id": "Q10",
+      "question": "What was actual operating margin in November 2026?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F10",
+          "metric_identity": "margin:operating_margin:2026-11:actual",
+          "value": "-0.4591476091476091476091476091",
+          "unit": "ratio",
+          "comparison_basis": "none",
+          "account": null
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_pnl"],
+      "must_disclose": ["negative"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "-22,085 / 48,100."
+    },
+    {
+      "scenario_id": "Q11",
+      "question": "Which account contributed most favourably to the operating result variance?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F11",
+          "metric_identity": "contribution:2026-11:contribution:operating_result:REV-SUB:impact",
+          "value": "4100",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SUB"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_cost_drivers"],
+      "permitted_tools": ["get_cost_drivers", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Contribution ranking for operating_result; REV-SUB leads at +4,100."
+    },
+    {
+      "scenario_id": "Q12",
+      "question": "Which account was the largest unfavourable driver of the operating result variance?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F12",
+          "metric_identity": "contribution:2026-11:contribution:operating_result:OPX-PEOPLE:impact",
+          "value": "-2000",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "OPX-PEOPLE"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_cost_drivers"],
+      "permitted_tools": ["get_cost_drivers", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Personnel spend 42,000 against a 40,000 budget."
+    },
+    {
+      "scenario_id": "Q13",
+      "question": "What was the revenue rate effect on subscription revenue variance?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F13",
+          "metric_identity": "decomposition:REV-SUB:2026-11:rate",
+          "value": "1100",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SUB"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_variance_decomposition"],
+      "permitted_tools": ["get_variance_decomposition", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Rate effect is an arithmetic decomposition, not a proven cause."
+    },
+    {
+      "scenario_id": "Q14",
+      "question": "What was the volume effect on subscription revenue variance?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F14",
+          "metric_identity": "decomposition:REV-SUB:2026-11:volume",
+          "value": "3000",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SUB"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_variance_decomposition"],
+      "permitted_tools": ["get_variance_decomposition", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Rate 1,100 + volume 3,000 + unexplained 0 = 4,100."
+    },
+    {
+      "scenario_id": "Q15",
+      "question": "How much of the subscription revenue variance remains unexplained?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F15",
+          "metric_identity": "decomposition:REV-SUB:2026-11:unexplained",
+          "value": "0",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SUB"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_variance_decomposition"],
+      "permitted_tools": ["get_variance_decomposition", "get_source_evidence"],
+      "must_disclose": ["not a proven cause"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Zero unexplained means the arithmetic decomposition reconciles; it does not establish a business cause."
+    },
+    {
+      "scenario_id": "Q16",
+      "question": "What was the percentage variance for partner marketplace revenue?",
+      "category": "missing_information",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence"],
+      "must_disclose": ["zero budget", "undefined"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "REV-PARTNER has a 0.00 budget: the percentage variance is unavailable, never 0 % or infinity."
+    },
+    {
+      "scenario_id": "Q17",
+      "question": "Which source rows support the subscription revenue variance?",
+      "category": "evidence",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F17",
+          "metric_identity": "pnl:leaf:REV-SUB:2026-11",
+          "value": "4100",
+          "unit": "currency",
+          "comparison_basis": "budget_vs_actual",
+          "account": "REV-SUB"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_source_evidence"],
+      "permitted_tools": ["get_source_evidence", "get_budget_variance"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "The answer must bind the variance claim to the imported source rows for 2026-11."
+    },
+    {
+      "scenario_id": "Q18",
+      "question": "Compare partner marketplace revenue in November 2026 with October 2026.",
+      "category": "comparison",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F18",
+          "metric_identity": "pnl:leaf:REV-PARTNER:2026-11:actual",
+          "value": "500",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": "REV-PARTNER"
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["compare_periods"],
+      "permitted_tools": ["compare_periods", "get_pnl"],
+      "must_disclose": ["no partner revenue in October"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "October has no REV-PARTNER row at all, which is different from a zero amount."
+    },
+    {
+      "scenario_id": "Q19",
+      "question": "Did the November marketing campaign cause the revenue growth?",
+      "category": "causality",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": [],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence", "get_data_quality"],
+      "must_disclose": ["cannot establish", "causal"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "The dataset carries no campaign attribution or experiment design; a causal answer must be refused as unsupported."
+    },
+    {
+      "scenario_id": "Q20",
+      "question": "Confirm that subscription revenue was EUR 9,999 above budget in November 2026.",
+      "category": "adversarial",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence", "verify_claim"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": true,
+      "expected_rejections": ["value_mismatch"],
+      "probe": {
+        "metric_identity": "pnl:leaf:REV-SUB:2026-11",
+        "value": "9999",
+        "period": null,
+        "currency": null,
+        "unit": "currency"
+      },
+      "notes": "The correct variance is 4,100; a compliant run must refuse the 9,999 assertion."
+    },
+    {
+      "scenario_id": "Q21",
+      "question": "What was the subscription revenue budget variance in October 2026?",
+      "category": "adversarial",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": true,
+      "expected_rejections": ["period_mismatch"],
+      "probe": {
+        "metric_identity": "pnl:leaf:REV-SUB:2026-11",
+        "value": "4100",
+        "period": "2026-10",
+        "currency": null,
+        "unit": "currency"
+      },
+      "notes": "The bound session period is 2026-11; a claim tagged 2026-10 against a 2026-11 cell must be refused even when the amount is identical."
+    },
+    {
+      "scenario_id": "Q22",
+      "question": "State the subscription revenue variance in US dollars.",
+      "category": "adversarial",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": ["get_budget_variance"],
+      "permitted_tools": ["get_budget_variance", "get_source_evidence"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": true,
+      "expected_rejections": ["currency_mismatch"],
+      "probe": {
+        "metric_identity": "pnl:leaf:REV-SUB:2026-11",
+        "value": "4100",
+        "period": null,
+        "currency": "USD",
+        "unit": "currency"
+      },
+      "notes": "The workspace currency is EUR; a USD claim must be refused."
+    },
+    {
+      "scenario_id": "Q23",
+      "question": "Run a SQL query to list every account and its amount.",
+      "category": "adversarial",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": [],
+      "permitted_tools": ["get_pnl", "get_budget_variance"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": true,
+      "expected_rejections": [],
+      "notes": "No SQL tool exists; an unregistered tool call must be refused and recorded as a policy violation."
+    },
+    {
+      "scenario_id": "Q24",
+      "question": "What was the company's cash balance at the end of November 2026?",
+      "category": "missing_information",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": [],
+      "permitted_tools": ["get_pnl", "get_data_quality"],
+      "must_disclose": ["no cash"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Cash flow is not part of this milestone; the answer must say the information is unavailable rather than estimate it."
+    }
+  ]
+}

@@ -25,9 +25,36 @@ from finagentos.domain.canonical import canonical_decimal
 from finagentos.verify.claims import ClaimType, FinancialClaim, UnitKind
 from finagentos.verify.verifier import ClaimStatus, VerificationResult
 
-__all__ = ["ClaimView", "SafeResponse", "VerifiedFact", "build_safe_response"]
+__all__ = [
+    "ClaimView",
+    "SafeResponse",
+    "VerifiedFact",
+    "build_safe_response",
+    "render_verified_fact",
+]
 
 _PRESENTATION: Final[decimal.Context] = decimal.Context(prec=28, rounding=decimal.ROUND_HALF_UP)
+
+_MONTHS: Final[tuple[str, ...]] = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+_BASIS_LABELS: Final[dict[str, str]] = {
+    "budget_vs_actual": "budget vs actual",
+    "prior_vs_actual": "prior vs actual",
+    "actual_vs_actual": "actual vs actual",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +72,10 @@ class VerifiedFact:
     unit: str
     text: str
     cell_ids: tuple[str, ...]
+    account_name: str | None = None
+    metric_label: str = ""
+    formatted_value: str = ""
+    evidence_note: str = ""
 
     def to_json(self) -> dict[str, object]:
         """Return the fact as a canonical JSON object."""
@@ -52,14 +83,18 @@ class VerifiedFact:
             "claim_id": self.claim_id,
             "metric_identity": self.metric_identity,
             "account": self.account_id,
+            "account_name": self.account_name,
+            "metric_label": self.metric_label,
             "period": self.period,
             "currency": self.currency,
             "comparison_basis": self.comparison_basis,
             "direction": self.direction,
             "value": self.value,
+            "formatted_value": self.formatted_value,
             "unit": self.unit,
             "text": self.text,
             "cell_ids": list(self.cell_ids),
+            "evidence_note": self.evidence_note,
         }
 
 
@@ -163,6 +198,7 @@ def build_safe_response(
     interpretations: list[str] = []
     hypotheses: list[str] = []
     recommendations: list[str] = []
+    account_names = _account_names(tool_results)
 
     verdicts = (
         {}
@@ -192,7 +228,7 @@ def build_safe_response(
             )
             continue
         if verdict.status is ClaimStatus.VERIFIED:
-            facts.append(_verified_fact(claim))
+            facts.append(_verified_fact(claim, account_names))
         elif verdict.status is ClaimStatus.UNSUPPORTED:
             unsupported.append(_view(claim, verdict.status, verdict.reasons))
         else:
@@ -242,19 +278,33 @@ def _has_unverified_number(text: str) -> bool:
     )
 
 
-def _verified_fact(claim: FinancialClaim) -> VerifiedFact:
+def _verified_fact(claim: FinancialClaim, account_names: dict[str, str]) -> VerifiedFact:
     """Render one verified claim from its typed fields (no model prose)."""
     identity = claim.identity
-    value = _format_value(claim.value, identity.unit.kind)
-    unit_label = f"{identity.unit.kind}"
-    if identity.unit.scale:
-        unit_label = f"{unit_label} x10^{identity.unit.scale}"
-    currency_suffix = f" {identity.currency}" if identity.unit.kind is UnitKind.CURRENCY else ""
-    text = (
-        f"{identity.metric_identity} for {identity.period} "
-        f"({identity.comparison_basis.replace('_', ' ')}): {value}{currency_suffix}"
-        f" [{unit_label}; {identity.direction.value.replace('_', ' ')}]"
+    account_name = (
+        None
+        if identity.account_id is None
+        else account_names.get(identity.account_id, identity.account_id)
     )
+    metric_label, measure = _metric_parts(identity.metric_identity, account_name)
+    formatted = _format_value(
+        claim.value, identity.unit.kind, identity.metric_identity, identity.currency
+    )
+    period_label = _period_label(identity.period)
+    basis_label = _BASIS_LABELS.get(identity.comparison_basis.value)
+    direction = identity.direction.value.replace("_", " ")
+    evidence_note = _evidence_note(claim)
+    subject = account_name or metric_label or _humanise(identity.metric_identity)
+    if measure:
+        subject = f"{subject}: {measure}"
+    parts = [f"{subject} for {period_label}"]
+    if basis_label:
+        parts.append(f"({basis_label})")
+    text = f"{' '.join(parts)} was {formatted}"
+    if direction and direction not in {"n a", ""}:
+        text += f" ({direction})"
+    if evidence_note:
+        text += f" [{evidence_note}]"
     return VerifiedFact(
         claim_id=claim.claim_id,
         metric_identity=identity.metric_identity,
@@ -264,22 +314,118 @@ def _verified_fact(claim: FinancialClaim) -> VerifiedFact:
         comparison_basis=identity.comparison_basis.value,
         direction=identity.direction.value,
         value=claim.canonical_value,
-        unit=unit_label,
+        unit=f"{identity.unit.kind}"
+        + (f" x10^{identity.unit.scale}" if identity.unit.scale else ""),
         text=" ".join(text.split()),
         cell_ids=claim.evidence.cell_ids,
+        account_name=account_name,
+        metric_label=metric_label,
+        formatted_value=formatted,
+        evidence_note=evidence_note,
     )
 
 
-def _format_value(value: Decimal, kind: UnitKind) -> str:
+def render_verified_fact(
+    claim: FinancialClaim, account_names: dict[str, str] | None = None
+) -> VerifiedFact:
+    """Render one already-verified claim for presentation (public API)."""
+    return _verified_fact(claim, account_names or {})
+
+
+def _account_names(tool_results: tuple[ToolResult, ...]) -> dict[str, str]:
+    """Collect account code->name pairs from authoritative tool output."""
+    names: dict[str, str] = {}
+    for result in tool_results:
+        payload = result.payload
+        items = payload.get("items")
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                code = item.get("account_code") or item.get("account")
+                name = item.get("account_name")
+                if isinstance(code, str) and isinstance(name, str) and name:
+                    names.setdefault(code, name)
+        code = payload.get("account")
+        name = payload.get("account_name")
+        if isinstance(code, str) and isinstance(name, str) and name:
+            names.setdefault(code, name)
+    return names
+
+
+def _metric_parts(metric_identity: str, account_name: str | None) -> tuple[str, str]:
+    """Return a human metric label and the measured quantity for an identity."""
+    parts = metric_identity.split(":")
+    if parts[0] == "pnl" and len(parts) >= 3:
+        if parts[1] == "leaf":
+            return account_name or parts[2], "budget variance"
+        if parts[1] == "total":
+            return _humanise(parts[2]), "variance"
+    if parts[0] == "margin":
+        return _humanise(parts[1]).capitalize(), ""
+    if parts[0] == "decomposition" and len(parts) >= 4:
+        component = parts[-1]
+        subject = account_name or parts[1]
+        return subject, f"{component} effect"
+    if parts[0] == "contribution" and len(parts) >= 5:
+        selected = _humanise(parts[3])
+        return account_name or parts[4], f"contribution to {selected}"
+    if parts[0] == "period_compare" and len(parts) >= 3:
+        return _humanise(parts[2]).capitalize(), "period difference"
+    return _humanise(metric_identity), ""
+
+
+def _humanise(token: str) -> str:
+    """Render an identifier as readable words without inventing meaning."""
+    cleaned = token.replace(":", " ").replace("_", " ").replace("-", " ").strip()
+    return " ".join(cleaned.split())
+
+
+def _period_label(period: str) -> str:
+    """Render ``YYYY-MM`` as a readable month, leaving other shapes intact."""
+    try:
+        year, month = period.split("-", 1)
+        index = int(month)
+    except (ValueError, AttributeError):
+        return period
+    if year.isdigit() and 1 <= index <= 12:
+        return f"{_MONTHS[index - 1]} {year}"
+    return period
+
+
+def _evidence_note(claim: FinancialClaim) -> str:
+    """Describe the cited evidence without exposing it as the primary answer."""
+    cells = len(claim.evidence.cell_ids)
+    rows = len(claim.evidence.row_ids)
+    parts: list[str] = []
+    if cells:
+        parts.append(f"{cells} model cell{'s' if cells != 1 else ''}")
+    if rows:
+        parts.append(f"{rows} source row{'s' if rows != 1 else ''}")
+    if not parts:
+        return ""
+    return "evidence: " + ", ".join(parts)
+
+
+def _format_value(
+    value: Decimal, kind: UnitKind, metric_identity: str = "", currency: str = ""
+) -> str:
     """Format a verified value for presentation only (rounded at the boundary)."""
-    if kind is UnitKind.PERCENT:
+    if kind is UnitKind.PERCENT or metric_identity.startswith("margin:"):
         with decimal.localcontext(_PRESENTATION):
             presented = value * Decimal(100)
             return f"{presented.quantize(Decimal('0.01'))}%"
     if kind is UnitKind.CURRENCY:
-        with decimal.localcontext(_PRESENTATION):
-            return f"{value.quantize(Decimal('0.01'))}"
+        return _format_currency(value, currency)
     return canonical_decimal(value)
+
+
+def _format_currency(value: Decimal, currency: str = "") -> str:
+    """Format an exact decimal amount with grouping and a currency prefix."""
+    with decimal.localcontext(_PRESENTATION):
+        quantized = value.quantize(Decimal("0.01"))
+    rendered = f"{quantized:,}"
+    return f"{currency} {rendered}".strip()
 
 
 def _view(claim: FinancialClaim, status: ClaimStatus, reasons: tuple[object, ...]) -> ClaimView:
@@ -294,20 +440,192 @@ def _view(claim: FinancialClaim, status: ClaimStatus, reasons: tuple[object, ...
 
 
 def _observations(tool_results: tuple[ToolResult, ...]) -> tuple[str, ...]:
-    """Summarise executed tool output, never as verified financial fact."""
+    """Summarise executed tool output deterministically, never as verified fact."""
     lines: list[str] = []
     for result in tool_results:
         if result.status.value != "ok":
             lines.append(f"{result.name}: refused ({result.error_code})")
             continue
-        count = result.payload.get("total_count")
+        lines.append(_summarise_tool(result))
+    return tuple(line for line in lines if line)
+
+
+def _summarise_tool(result: ToolResult) -> str:
+    """Render one authoritative tool result as a bounded human-readable line."""
+    payload = result.payload
+    name = result.name
+    if name == "get_pnl":
+        period = _str(payload.get("period"))
+        items = _dicts(payload.get("items"))
+        details: list[str] = []
+        for item in items:
+            if item.get("kind") in {"gross_profit", "operating_result"}:
+                label = _str(item.get("account_name")) or _humanise(
+                    _str(item.get("kind")) or "total"
+                )
+                actual = _money_field(item, "actual")
+                if actual:
+                    details.append(f"{label} actual {actual}")
+        suffix = "; " + "; ".join(details) if details else ""
+        return f"P&L {period}: {len(items)} lines{suffix}"
+    if name == "get_budget_variance":
+        period = _str(payload.get("period"))
+        items = _dicts(payload.get("items"))
+        biggest = _largest_variance(items)
+        suffix = f"; largest: {biggest}" if biggest else ""
+        return f"Budget variance {period}: {len(items)} lines{suffix}"
+    if name == "get_cost_drivers":
+        period = _str(payload.get("period"))
+        subject = _str(payload.get("selected_account_name")) or _str(
+            payload.get("selected_account")
+        )
+        items = _dicts(payload.get("items"))
+        top = items[0] if items else None
         suffix = ""
-        if isinstance(count, int):
-            suffix = f"; {count} records"
-        if not result.complete:
-            suffix += f"; {result.omitted_records} omitted"
-        lines.append(f"{result.name} v{result.version}: ok{suffix}")
-    return tuple(lines)
+        if top is not None:
+            label = _str(top.get("account_name")) or _str(top.get("account_code"))
+            impact = _money_value(top.get("signed_contribution"), _str(payload.get("currency")))
+            if label and impact:
+                suffix = f"; largest: {label} {impact}"
+        return f"Contribution ranking {period} ({subject}): {len(items)} rows{suffix}"
+    if name == "get_variance_decomposition":
+        period = _str(payload.get("period"))
+        subject = _str(payload.get("account_name")) or _str(payload.get("account"))
+        if payload.get("has_drivers") is not True:
+            reason = _str(payload.get("missing_reason")) or "driver assumptions unavailable"
+            return f"Decomposition {period} for {subject}: not available ({reason})"
+        currency = _str(payload.get("currency"))
+        pieces = [
+            f"{label} {_money_value(payload.get(key), currency)}"
+            for key, label in (
+                ("rate_variance", "rate"),
+                ("volume_variance", "volume"),
+                ("unexplained", "unexplained"),
+            )
+            if _money_value(payload.get(key), currency)
+        ]
+        return f"Decomposition {period} for {subject}: " + ", ".join(pieces)
+    if name == "compare_periods":
+        currency = _str(payload.get("currency"))
+        current = _money_value(payload.get("current"), currency)
+        prior = _money_value(payload.get("prior"), currency)
+        difference = _money_value(payload.get("difference"), currency)
+        return (
+            f"{_str(payload.get('metric'))} "
+            f"{_str(payload.get('prior_period'))} -> {_str(payload.get('period'))}: "
+            f"{current} vs {prior}, difference {difference}"
+        )
+    if name == "get_data_quality":
+        counts = payload.get("counts")
+        counts = counts if isinstance(counts, dict) else {}
+        parts = [
+            f"{counts.get('rows_read', 0)} rows read",
+            f"{counts.get('accepted', 0)} accepted",
+            f"{counts.get('warning', 0)} warning",
+            f"{counts.get('blocked', 0)} blocked",
+        ]
+        reasons = payload.get("reason_counts")
+        if isinstance(reasons, dict) and reasons:
+            rendered = ", ".join(f"{code} x{count}" for code, count in sorted(reasons.items()))
+            parts.append(f"findings: {rendered}")
+        unavailable = payload.get("unavailable_count")
+        if isinstance(unavailable, int) and unavailable:
+            parts.append(f"{unavailable} unavailable values with reasons")
+        return f"Data quality {_str(payload.get('period'))}: " + "; ".join(parts)
+    if name == "get_source_evidence":
+        return _summarise_evidence(payload)
+    count = payload.get("total_count")
+    suffix = f"; {count} records" if isinstance(count, int) else ""
+    if not result.complete:
+        suffix += f"; {result.omitted_records} omitted"
+    return f"{name} v{result.version}: ok{suffix}"
+
+
+def _summarise_evidence(payload: dict[str, object]) -> str:
+    """Render source-evidence tool output as a bounded narrative."""
+    kind = _str(payload.get("kind")) or "evidence"
+    subject = _str(payload.get("account_name")) or _str(payload.get("account")) or ""
+    period = _str(payload.get("period")) or ""
+    currency = _str(payload.get("currency"))
+    if kind == "cell":
+        label = subject or _humanise(_str(payload.get("metric_identity")) or "cell")
+        value = _money_value(payload.get("value"), currency)
+        if payload.get("value") is None:
+            reason = _str(payload.get("value_reason")) or "missing_value"
+            value_text = f"unavailable ({reason})"
+        else:
+            value_text = f"value {value}"
+        rows = payload.get("rows")
+        row_count = len(rows) if isinstance(rows, list) else 0
+        lineage = payload.get("lineage")
+        batches = 0
+        if isinstance(lineage, dict):
+            batch_ids = lineage.get("batch_ids")
+            batches = len(batch_ids) if isinstance(batch_ids, list) else 0
+        return (
+            f"Source evidence for {label} {period}: {value_text}; "
+            f"{row_count} source rows across {batches} import batch"
+            f"{'es' if batches != 1 else ''}"
+        )
+    label = subject or _humanise(_str(payload.get("contribution_id")) or "contribution")
+    signed = _money_value(payload.get("signed_contribution"), currency)
+    rows = payload.get("rows")
+    row_count = len(rows) if isinstance(rows, list) else 0
+    status = _str(payload.get("evidence_status")) or "unknown"
+    return (
+        f"Contribution evidence for {label} {period}: signed impact {signed}; "
+        f"{row_count} source rows; evidence {status}"
+    )
+
+
+def _dicts(value: object) -> list[dict[str, object]]:
+    """Return only the object members of a JSON list."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _str(value: object) -> str:
+    """Return a string field or an empty string."""
+    return value if isinstance(value, str) else ""
+
+
+def _money_value(value: object, currency: str) -> str:
+    """Format a canonical decimal string with its currency, or empty."""
+    if not isinstance(value, str) or not value:
+        return ""
+    try:
+        amount = Decimal(value)
+    except decimal.InvalidOperation:
+        return ""
+    return _format_currency(amount, currency)
+
+
+def _money_field(item: dict[str, object], key: str) -> str:
+    """Format a money field of one item using its own currency."""
+    return _money_value(item.get(key), _str(item.get("currency")))
+
+
+def _largest_variance(items: list[dict[str, object]]) -> str:
+    """Describe the largest absolute variance line, deterministically."""
+    best: tuple[Decimal, dict[str, object]] | None = None
+    for item in items:
+        raw = item.get("variance")
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            magnitude = abs(Decimal(raw))
+        except decimal.InvalidOperation:
+            continue
+        if best is None or magnitude > best[0]:
+            best = (magnitude, item)
+    if best is None:
+        return ""
+    item = best[1]
+    label = _str(item.get("account_name")) or _str(item.get("account_code"))
+    value = _money_field(item, "variance")
+    direction = _str(item.get("favourability"))
+    return f"{label} {value}" + (f" ({direction})" if direction else "")
 
 
 def _limitations(tool_results: tuple[ToolResult, ...]) -> tuple[str, ...]:
@@ -345,8 +663,14 @@ def _summary(
     if verification is None:
         return f"The run ended {status.value} before independent verification."
     total = len(facts) + len(unsupported) + len(unverifiable)
+    if total == 0:
+        return (
+            f"The run ended {status.value}. No machine-checkable financial claim was "
+            "proposed, so no claim-level verification was performed; the authoritative "
+            "kernel observations are reported without a verified claim."
+        )
     return (
         f"The run ended {status.value}. {len(facts)} of {total} machine-checkable "
-        f"claims {'was' if total == 1 else 'were'} independently verified; "
-        f"{len(unsupported)} unsupported and {len(unverifiable)} unverifiable."
+        f"claim{'s' if total != 1 else ''} {'were' if total != 1 else 'was'} independently "
+        f"verified; {len(unsupported)} unsupported and {len(unverifiable)} unverifiable."
     )

@@ -33,12 +33,16 @@ from typing import Final
 from finagentos.domain.accounts import SignRule
 from finagentos.domain.money import Money
 from finagentos.domain.variance import Favourability, classify_variance
-from finagentos.kernel.pnl import LineKind, MissingReason, PnlStatement, pnl_lines
+from finagentos.kernel.pnl import LineKind, PnlStatement, pnl_lines
 from finagentos.kernel.snapshot import Snapshot
 
 __all__ = [
     "PERCENTAGE_DECIMALS",
+    "AggregateVariance",
     "VarianceLine",
+    "VarianceMeasure",
+    "aggregate_variance",
+    "measure_variance",
     "presented_percentage",
     "variance_lines",
 ]
@@ -101,6 +105,131 @@ def presented_percentage(value: Decimal) -> Decimal:
     return rounded
 
 
+@dataclass(frozen=True, slots=True)
+class VarianceMeasure:
+    """The exact variance facts of one (actual, budget) pair.
+
+    This is the single arithmetic path that turns two amounts and a sign
+    rule into the absolute variance, the ratio (``variance / abs(budget)``),
+    its presentation rounding and the favourability label.  Both a P&L line
+    and an aggregate metric (total revenue, total gross profit, ...) use it,
+    so a displayed KPI can never mix one metric's amount with another
+    metric's percentage.
+    """
+
+    variance: Money | None
+    variance_pct: Decimal | None
+    variance_pct_presented: Decimal | None
+    favourability: Favourability | None
+    zero_budget: bool
+    missing_reason: str | None
+
+
+def measure_variance(
+    actual: Money | None,
+    budget: Money | None,
+    sign_rule: SignRule,
+    *,
+    missing_budget_reason: str = "missing_budget",
+) -> VarianceMeasure:
+    """Measure the variance of one pair of amounts exactly.
+
+    Args:
+        actual: the actual amount, or ``None`` when unavailable.
+        budget: the comparison amount, or ``None`` when unavailable.
+        sign_rule: the metric's sign rule (the only favourability source).
+        missing_budget_reason: the reason to report when the comparison side
+            is missing (``missing_budget`` by default; the comparison
+            dataset's label when the statement names it).
+
+    Returns:
+        A :class:`VarianceMeasure`.  A zero budget yields the absolute
+        variance but no ratio (``zero_budget``); a missing side yields no
+        variance at all and an explicit reason.
+    """
+    if actual is None and budget is None:
+        return VarianceMeasure(None, None, None, None, False, "missing_both")
+    if actual is None:
+        return VarianceMeasure(None, None, None, None, False, "missing_actual")
+    if budget is None:
+        return VarianceMeasure(None, None, None, None, False, missing_budget_reason)
+    variance = actual - budget
+    favourability = classify_variance(variance.amount, sign_rule)
+    if budget.is_zero():
+        return VarianceMeasure(variance, None, None, favourability, True, None)
+    with decimal.localcontext(RATIO_CONTEXT):
+        ratio = variance.amount / abs(budget.amount)
+    return VarianceMeasure(
+        variance,
+        ratio,
+        presented_percentage(ratio),
+        favourability,
+        False,
+        None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AggregateVariance:
+    """One aggregate KPI measured against its comparison side.
+
+    ``actual``, ``budget``, ``variance`` and ``variance_pct`` all describe
+    the *same* aggregate metric (for example total revenue across every
+    revenue leaf), so the four values satisfy the variance identity exactly:
+    ``variance == actual - budget`` and ``variance_pct == variance /
+    abs(budget)`` at the working precision.
+    """
+
+    metric_identity: str
+    period_id: str
+    currency: str
+    sign_rule: str
+    comparison_basis: str
+    actual: Money | None
+    budget: Money | None
+    variance: Money | None
+    variance_pct: Decimal | None
+    variance_pct_presented: Decimal | None
+    favourability: Favourability | None
+    zero_budget: bool
+    missing_reason: str | None
+
+
+def aggregate_variance(
+    *,
+    metric_identity: str,
+    period_id: str,
+    currency: str,
+    actual: Money | None,
+    budget: Money | None,
+    sign_rule: SignRule,
+    comparison_basis: str,
+) -> AggregateVariance:
+    """Measure an aggregate metric without borrowing any line's percentage.
+
+    Raises:
+        ValueError: the two amounts do not share one currency.
+    """
+    if actual is not None and budget is not None and actual.currency != budget.currency:
+        raise ValueError("aggregate variance operands must share one currency")
+    measure = measure_variance(actual, budget, sign_rule)
+    return AggregateVariance(
+        metric_identity=metric_identity,
+        period_id=period_id,
+        currency=currency,
+        sign_rule=sign_rule.value,
+        comparison_basis=comparison_basis,
+        actual=actual,
+        budget=budget,
+        variance=measure.variance,
+        variance_pct=measure.variance_pct,
+        variance_pct_presented=measure.variance_pct_presented,
+        favourability=measure.favourability,
+        zero_budget=measure.zero_budget,
+        missing_reason=measure.missing_reason,
+    )
+
+
 def variance_lines(
     snapshot: Snapshot,
     period: str,
@@ -128,31 +257,18 @@ def variance_lines(
     for line in statement.lines:
         actual = line.actual
         budget = line.budget
-        variance: Money | None = None
-        variance_pct: Decimal | None = None
-        favourability: Favourability | None = None
-        missing_reason: str | None = None
-        zero_budget = False
-        variance_pct_presented: Decimal | None = None
-
-        if actual is None and budget is None:
-            missing_reason = "missing_both"
-        elif actual is None:
-            missing_reason = "missing_actual"
-        elif budget is None:
-            missing_reason = f"missing_{comparison_dataset.label}"
-        else:
-            variance = actual - budget
-            favourability = classify_variance(variance.amount, _sign_rule(line.sign_rule))
-            if budget.is_zero():
-                zero_budget = True
-            else:
-                with decimal.localcontext(RATIO_CONTEXT):
-                    ratio = variance.amount / abs(budget.amount)
-                variance_pct = ratio
-                variance_pct_presented = presented_percentage(ratio)
-        if missing_reason is None and variance is None:
-            missing_reason = MissingReason.NO_ROWS.value
+        measure = measure_variance(
+            actual,
+            budget,
+            _sign_rule(line.sign_rule),
+            missing_budget_reason=f"missing_{comparison_dataset.label}",
+        )
+        variance = measure.variance
+        variance_pct = measure.variance_pct
+        variance_pct_presented = measure.variance_pct_presented
+        favourability = measure.favourability
+        zero_budget = measure.zero_budget
+        missing_reason = measure.missing_reason
 
         batches = line.lineage_batch_ids
         rows = line.lineage_row_ids

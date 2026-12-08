@@ -64,6 +64,8 @@ from finagentos.kernel.pnl import (
     PnlStatement,
     articulation_residual,
     pnl_lines,
+    revenue_total,
+    revenue_variance,
 )
 from finagentos.kernel.snapshot import (
     DATASET_KIND_ACTUAL,
@@ -131,6 +133,8 @@ __all__ = [
     "presented_percentage",
     "residual_bound_minor_units",
     "resolve_dataset",
+    "revenue_total",
+    "revenue_variance",
     "snapshot_from_reader",
     "state_digest",
     "variance_lines",

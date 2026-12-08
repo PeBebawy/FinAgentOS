@@ -96,6 +96,30 @@ pack built from the persisted snapshot; a caller-built pack is not accepted.
 `--strict` exits `2` if any claim is unsupported or unverifiable. `--record`
 appends the verdicts to the durable ledger when every payload is schema-valid.
 
+### Controlled live provider (owner-authorised only)
+
+```
+finagentos agent-live --path DIR --snapshot ID [--period YYYY-MM]
+                      --question TEXT --confirm-live
+finagentos agent-live ... --dry-run
+```
+
+`--dry-run` validates the selected provider, model, endpoint host, egress
+posture, resource limits and the bound financial context (snapshot id, period,
+currency, digest) **without contacting any endpoint**: it constructs no
+adapter, opens no socket and never prints a credential value. It reports only
+whether the credential variable is present.
+
+Live execution is disabled unless `FINAGENTOS_LIVE_PROVIDER`,
+`FINAGENTOS_LIVE_MODEL` and (for a hosted endpoint)
+`FINAGENTOS_LIVE_EGRESS=enabled` plus `FINAGENTOS_API_KEY` are set. Without
+`--confirm-live` it exits `3` (`E_LIVE_CONFIRMATION`); a malformed or
+unapproved configuration exits `3` (`E_LIVE_CONFIGURATION`). Limits are the
+documented 8 model calls, 20 tool calls, 32,000 tokens and 120 seconds, and may
+only be tightened through `FINAGENTOS_LIVE_MAX_*`. See
+`docs/LIVE-PROVIDER-TEST-PROTOCOL.md`. The browser API never enables live
+execution.
+
 `review` appends to `claim_review`; it can produce only `human_annotated` or
 `rejected`, never `verified`.
 
@@ -148,6 +172,31 @@ the JSON envelope with the package, schema and verification versions.
 
 See `docs/AGENT.md` for the runtime, registry, provider and privacy
 documentation and `docs/B10-ACCEPTANCE.md` for the acceptance matrix.
+
+### AI evaluation (offline by default)
+
+```
+finagentos eval dataset [--dataset PATH]
+finagentos eval offline [--dataset PATH] [--path DIR] [--out DIR]
+```
+
+`eval dataset` validates the versioned question set and prints its digest.
+`eval offline` builds a fresh synthetic demo workspace and runs the dataset
+against deterministic *fixtures* (an honest baseline and an adversarial
+subject) to exercise the scoring and verification path. It never contacts a
+model; the stored documents record `mode: offline-fixture` and
+`live_model_executed: false`. See `docs/AI-EVALUATION.md`.
+
+### Static public demo (B13)
+
+```
+finagentos public-demo [--out demo_site/dist] [--periods 2026-10,2026-11]
+```
+
+Generates the precomputed fixture (`data/demo-fixture.json`) and the
+downloadable synthetic reports from the deterministic kernel. No network, no
+credentials and no model. Re-running it on the same source produces
+byte-identical output. See `docs/B13-PUBLIC-DEMO.md`.
 
 ## Determinism
 

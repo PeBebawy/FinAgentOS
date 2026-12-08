@@ -19,6 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from finagentos.agent.audit import AgentRun
+from finagentos.agent.budget import BudgetLimits
 from finagentos.agent.context import FinancialContext
 from finagentos.agent.errors import AgentRequestError, ContextTrustError, ToolExecutionError
 from finagentos.agent.types import AgentSession, FinancialScope
@@ -672,6 +673,7 @@ def build_agent_session(
     model_id: str,
     external_egress_enabled: bool = False,
     prompt_version: str = "1.0.0",
+    limits: BudgetLimits | None = None,
 ) -> AgentSession:
     """Build the immutable session scope from a trusted context."""
     scope = FinancialScope(
@@ -699,6 +701,7 @@ def build_agent_session(
         provider_name=provider_name,
         model_id=model_id,
         prompt_version=prompt_version,
+        limits=limits or BudgetLimits(),
         external_egress_enabled=external_egress_enabled,
     )
 
