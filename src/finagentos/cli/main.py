@@ -14,6 +14,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
@@ -28,6 +29,7 @@ from finagentos.app.errors import (
 )
 from finagentos.app.money_input import parse_money
 from finagentos.app.recompute import RecomputeStatus, recompute_snapshot
+from finagentos.audit import evidence_pack_markdown, run_controls
 from finagentos.data.errors import DataError
 from finagentos.data.reader import WorkspaceReader
 from finagentos.data.schema import CURRENT_SCHEMA_VERSION, read_schema_version
@@ -40,10 +42,14 @@ from finagentos.domain.money import Money
 from finagentos.ingest.errors import IngestError
 from finagentos.ingest.mapping import load_mapping
 from finagentos.ingest.pipeline import import_source
+from finagentos.kernel.aggregate import aggregate_margin, aggregate_metric, period_window
 from finagentos.kernel.contributions import contributions, drill_through
 from finagentos.kernel.decomposition import decompose
 from finagentos.kernel.errors import KernelError
+from finagentos.kernel.forecast import ForecastAssumption, driver_forecast
+from finagentos.kernel.mix import mix_analysis
 from finagentos.kernel.pnl import PnlStatement, pnl_lines
+from finagentos.kernel.scenario import compare_datasets
 from finagentos.kernel.snapshot import Snapshot, snapshot_from_reader
 from finagentos.kernel.variance import VarianceLine, variance_lines
 from finagentos.report import (
@@ -432,6 +438,277 @@ def _statement(args: argparse.Namespace, workspace: Workspace) -> tuple[Snapshot
     reader = WorkspaceReader(workspace)
     snapshot = snapshot_from_reader(reader, dataset_batches=_selection(args))
     return snapshot, pnl_lines(snapshot, args.period)
+
+
+def _snapshot(args: argparse.Namespace, workspace: Workspace) -> Snapshot:
+    """Build the kernel snapshot for the explicit selection."""
+    reader = WorkspaceReader(workspace)
+    return snapshot_from_reader(reader, dataset_batches=_selection(args))
+
+
+def _opt_money(value: Money | None) -> str | None:
+    """Serialise an optional amount as a canonical decimal string."""
+    return None if value is None else canonical_decimal(value.amount)
+
+
+def _cmd_advanced(args: argparse.Namespace) -> int:
+    """Run one B14 advanced-FP&A command (aggregate, margin, mix, scenario)."""
+    with _open(args) as workspace:
+        snapshot = _snapshot(args, workspace)
+        command = args.advanced_command
+        if command == "aggregate":
+            result = aggregate_metric(
+                snapshot,
+                metric=args.metric,
+                periods=period_window(args.start, args.end),
+                comparison_label=args.basis,
+            )
+            data = {
+                "metric": result.metric,
+                "metric_identity": result.metric_identity,
+                "status": result.status.value,
+                "window": [result.window_start, result.window_end],
+                "actual": _opt_money(result.actual),
+                "comparison": _opt_money(result.comparison),
+                "variance": _opt_money(result.variance),
+                "variance_pct_presented": (
+                    None
+                    if result.variance_pct_presented is None
+                    else canonical_decimal(result.variance_pct_presented)
+                ),
+                "favourability": result.favourability,
+                "missing_reason": result.missing_reason,
+                "missing_actual_periods": list(result.missing_actual_periods),
+                "missing_comparison_periods": list(result.missing_comparison_periods),
+                "periods": list(result.periods),
+            }
+            _emit(
+                args,
+                "advanced.aggregate",
+                data,
+                [
+                    f"Aggregate {result.metric} {result.window_start}..{result.window_end}: "
+                    f"{result.status.value}",
+                    f"  actual={data['actual'] or 'n/a'} comparison={data['comparison'] or 'n/a'} "
+                    f"variance={data['variance'] or 'n/a'}",
+                ],
+            )
+            return 0
+        if command == "margin":
+            margin = aggregate_margin(
+                snapshot,
+                kind=args.kind,
+                periods=period_window(args.start, args.end),
+                comparison_label=args.basis,
+            )
+            data = {
+                "kind": margin.kind,
+                "metric_identity": margin.metric_identity,
+                "status": margin.status.value,
+                "actual_ratio": (
+                    None if margin.actual_ratio is None else canonical_decimal(margin.actual_ratio)
+                ),
+                "comparison_ratio": (
+                    None
+                    if margin.comparison_ratio is None
+                    else canonical_decimal(margin.comparison_ratio)
+                ),
+                "difference_presented": (
+                    None
+                    if margin.difference_presented is None
+                    else canonical_decimal(margin.difference_presented)
+                ),
+                "missing_reason": margin.missing_reason,
+            }
+            _emit(
+                args,
+                "advanced.margin",
+                data,
+                [
+                    f"{margin.kind} {margin.window_start}..{margin.window_end}: "
+                    f"{margin.status.value}",
+                    f"  actual={data['actual_ratio'] or 'n/a'} "
+                    f"comparison={data['comparison_ratio'] or 'n/a'} "
+                    f"difference={data['difference_presented'] or 'n/a'}",
+                ],
+            )
+            return 0
+        if command == "mix":
+            codes = tuple(part.strip() for part in args.accounts.split(",") if part.strip())
+            mix = mix_analysis(snapshot, period=args.period, accounts=codes)
+            data = {
+                "metric_identity": mix.metric_identity,
+                "status": mix.status.value,
+                "total_variance": _opt_money(mix.total_variance),
+                "rate_variance": _opt_money(mix.rate_variance),
+                "volume_variance": _opt_money(mix.volume_variance),
+                "mix_variance": _opt_money(mix.mix_variance),
+                "unexplained": _opt_money(mix.unexplained),
+                "missing_reason": mix.missing_reason,
+                "group": list(mix.group),
+            }
+            _emit(
+                args,
+                "advanced.mix",
+                data,
+                [
+                    f"Mix {mix.period_id} {mix.status.value}:",
+                    f"  rate={data['rate_variance'] or 'n/a'}",
+                    f"  volume={data['volume_variance'] or 'n/a'}",
+                    f"  mix={data['mix_variance'] or 'n/a'}",
+                ],
+            )
+            return 0
+        if command == "scenario":
+            comparison = compare_datasets(
+                snapshot,
+                left_label=args.left_label,
+                right_label=args.right_label,
+                periods=period_window(args.start, args.end),
+            )
+            data = {
+                "left_label": comparison.left_label,
+                "right_label": comparison.right_label,
+                "status": comparison.status.value,
+                "total_difference": (
+                    None
+                    if comparison.total_difference is None
+                    else canonical_decimal(comparison.total_difference.amount)
+                ),
+                "missing_periods": list(comparison.missing_periods),
+                "periods": list(comparison.periods),
+            }
+            _emit(
+                args,
+                "advanced.scenario",
+                data,
+                [
+                    f"Scenario {comparison.left_label} vs {comparison.right_label}: "
+                    f"{comparison.status.value}",
+                    f"  total difference={data['total_difference'] or 'n/a'}",
+                ],
+            )
+            return 0
+    raise UsageError(f"unknown advanced command {command!r}")
+
+
+def _cmd_forecast(args: argparse.Namespace) -> int:
+    """Run a deterministic driver-based forecast from an assumptions file."""
+    assumptions_payload = json.loads(Path(args.assumptions).read_text(encoding="utf-8"))
+    if not isinstance(assumptions_payload, list):
+        raise UsageError("the assumptions file must contain a JSON list")
+    assumptions = tuple(
+        ForecastAssumption(
+            account_id=str(item["account"]),
+            quantity_factor=Decimal(str(item["quantity_factor"])),
+            rate_factor=Decimal(str(item["rate_factor"])),
+        )
+        for item in assumptions_payload
+        if isinstance(item, dict)
+    )
+    with _open(args) as workspace:
+        snapshot = _snapshot(args, workspace)
+        result = driver_forecast(
+            snapshot,
+            target_period=args.target,
+            base_period=args.base,
+            base_dataset=args.base_dataset,
+            assumptions=assumptions,
+            scenario_id=args.scenario,
+            scenario_version=args.version,
+        )
+        data = {
+            "scenario_id": result.scenario_id,
+            "scenario_version": result.scenario_version,
+            "kind": result.kind,
+            "status": result.status.value,
+            "target_period": result.target_period,
+            "base_period": result.base_period,
+            "base_dataset": result.base_dataset,
+            "total_base": (
+                None if result.total_base is None else canonical_decimal(result.total_base.amount)
+            ),
+            "total_forecast": (
+                None
+                if result.total_forecast is None
+                else canonical_decimal(result.total_forecast.amount)
+            ),
+            "missing_accounts": list(result.missing_accounts),
+        }
+        _emit(
+            args,
+            "advanced.forecast",
+            data,
+            [
+                f"Forecast {result.scenario_id} v{result.scenario_version} "
+                f"{result.target_period}: {result.status.value}",
+                f"  base={data['total_base'] or 'n/a'} forecast={data['total_forecast'] or 'n/a'}",
+            ],
+        )
+        return 0
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    """Run deterministic audit controls and optionally export the evidence pack."""
+    with _open(args) as workspace:
+        snapshot = _snapshot(args, workspace)
+        report = run_controls(
+            snapshot,
+            snapshot_id=args.snapshot_id,
+            periods=period_window(args.start, args.end),
+            required_dimension=args.dimension,
+        )
+        if args.advanced_command == "export":
+            markdown = evidence_pack_markdown(report, snapshot)
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(markdown, encoding="utf-8", newline="\n")
+            _emit(
+                args,
+                "audit.export",
+                {
+                    "snapshot_id": report.snapshot_id,
+                    "input_digest": report.input_digest,
+                    "out": str(Path(args.out).name),
+                    "findings": len(report.findings),
+                },
+                [f"Audit evidence pack written to {Path(args.out).name}"],
+            )
+            return 0
+        data = {
+            "snapshot_id": report.snapshot_id,
+            "input_digest": report.input_digest,
+            "counts": report.counts,
+            "limitations": report.limitations,
+            "controls": [
+                {
+                    "control_id": control.definition.control_id,
+                    "version": control.definition.version,
+                    "status": control.status.value,
+                    "evaluated": control.evaluated,
+                    "findings": [
+                        {
+                            "finding_id": finding.finding_id,
+                            "period": finding.period_id,
+                            "account_code": finding.account_code,
+                            "classification": finding.classification.value,
+                            "observed": finding.observed,
+                            "expected": finding.expected,
+                            "reason": finding.reason,
+                            "evidence_row_ids": list(finding.evidence_row_ids),
+                        }
+                        for finding in control.findings
+                    ],
+                }
+                for control in report.controls
+            ],
+        }
+        lines = [f"Audit controls {report.snapshot_id}: {report.counts}"]
+        for control in report.controls:
+            lines.append(f"  {control.definition.control_id} {control.status.value}")
+            for finding in control.findings:
+                lines.append(f"    - {finding.period_id} {finding.reason}")
+        _emit(args, "audit.controls", data, lines)
+        return 0
 
 
 def _cmd_pnl(args: argparse.Namespace) -> int:
@@ -1353,6 +1630,72 @@ def _build_parser() -> argparse.ArgumentParser:
     selection_parser("pnl", "print the P&L", _cmd_pnl)
     selection_parser("variance", "print budget-vs-actual variance", _cmd_variance)
     selection_parser("data-quality", "print the data-quality summary", _cmd_data_quality)
+
+    advanced = sub.add_parser(
+        "advanced", help="multi-period, mix, scenario and forecast analysis", parents=[common]
+    )
+    advanced_sub = advanced.add_subparsers(dest="advanced_command", required=True)
+    aggregate = advanced_sub.add_parser(
+        "aggregate", help="aggregate a metric over a window", parents=[common]
+    )
+    aggregate.add_argument("--actual-batch", required=True)
+    aggregate.add_argument("--budget-batch", required=True)
+    aggregate.add_argument("--metric", required=True)
+    aggregate.add_argument("--start", required=True)
+    aggregate.add_argument("--end", required=True)
+    aggregate.add_argument("--basis", default=None, help="explicit comparison dataset label")
+    aggregate.set_defaults(handler=_cmd_advanced)
+    margin = advanced_sub.add_parser(
+        "margin", help="window margin from summed numerator and denominator", parents=[common]
+    )
+    margin.add_argument("--actual-batch", required=True)
+    margin.add_argument("--budget-batch", required=True)
+    margin.add_argument("--kind", choices=("gross_margin", "operating_margin"), required=True)
+    margin.add_argument("--start", required=True)
+    margin.add_argument("--end", required=True)
+    margin.add_argument("--basis", default=None)
+    margin.set_defaults(handler=_cmd_advanced)
+    mix = advanced_sub.add_parser("mix", help="rate/volume/mix split", parents=[common])
+    mix.add_argument("--actual-batch", required=True)
+    mix.add_argument("--budget-batch", required=True)
+    mix.add_argument("--period", required=True)
+    mix.add_argument("--accounts", required=True, help="comma-separated leaf account codes")
+    mix.set_defaults(handler=_cmd_advanced)
+    scenario = advanced_sub.add_parser(
+        "scenario", help="compare two explicit datasets", parents=[common]
+    )
+    scenario.add_argument("--actual-batch", required=True)
+    scenario.add_argument("--budget-batch", required=True)
+    scenario.add_argument("--left-label", default="actual")
+    scenario.add_argument("--right-label", default="budget")
+    scenario.add_argument("--start", required=True)
+    scenario.add_argument("--end", required=True)
+    scenario.set_defaults(handler=_cmd_advanced)
+
+    forecast = sub.add_parser("forecast", help="driver-based forecast baseline", parents=[common])
+    forecast.add_argument("--actual-batch", required=True)
+    forecast.add_argument("--budget-batch", required=True)
+    forecast.add_argument("--base", required=True)
+    forecast.add_argument("--target", required=True)
+    forecast.add_argument("--base-dataset", default="budget")
+    forecast.add_argument("--scenario", required=True)
+    forecast.add_argument("--version", required=True)
+    forecast.add_argument("--assumptions", required=True, help="JSON assumption list")
+    forecast.set_defaults(handler=_cmd_forecast)
+
+    audit = sub.add_parser("audit", help="deterministic financial controls", parents=[common])
+    audit_sub = audit.add_subparsers(dest="advanced_command", required=True)
+    for name, text in (("controls", "run the controls"), ("export", "write the evidence pack")):
+        command = audit_sub.add_parser(name, help=text, parents=[common])
+        command.add_argument("--actual-batch", required=True)
+        command.add_argument("--budget-batch", required=True)
+        command.add_argument("--snapshot-id", required=True)
+        command.add_argument("--start", required=True)
+        command.add_argument("--end", required=True)
+        command.add_argument("--dimension", default=None)
+        if name == "export":
+            command.add_argument("--out", required=True)
+        command.set_defaults(handler=_cmd_audit)
 
     drivers = sub.add_parser(
         "drivers", help="contribution and decomposition views", parents=[common]

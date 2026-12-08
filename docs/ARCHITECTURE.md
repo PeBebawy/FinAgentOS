@@ -605,6 +605,22 @@ startup procedure and the B11/B12 acceptance matrix are in
 No live provider was exercised in this implementation session. The browser
 validation used the deterministic synthetic workspace and a scripted provider.
 
+### 9.9 B14/B15 implementation status (partial)
+
+`kernel/aggregate.py` (window sums and window ratios), `kernel/mix.py`
+(rate/volume/mix), `kernel/scenario.py` (two-dataset comparison) and
+`kernel/forecast.py` (driver-based baseline) extend the kernel behind explicit
+dataset and window identities. `audit/controls.py` implements six versioned
+deterministic controls, and `audit/evidence.py` generates JSON/Markdown
+evidence packs. API routes live in `api/routes_advanced.py`; CLI commands in
+`cli/main.py`; the workspace page is `web/src/pages/Advanced.tsx`.
+
+No migration was added: derived window objects are not persisted model cells,
+so they are deliberately **not** part of the FactPack/claim vocabulary and no
+agent tool exposes them. Cash flow, Excel round-trip, MCP, multi-entity/FX and
+the review workflow remain unimplemented. Details, limitations and acceptance
+matrices are in `docs/B14-B15-ADVANCED-FPA-AUDIT.md`.
+
 ---
 
 ## 10. UI architecture

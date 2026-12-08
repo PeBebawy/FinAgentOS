@@ -187,8 +187,35 @@ subject) to exercise the scoring and verification path. It never contacts a
 model; the stored documents record `mode: offline-fixture` and
 `live_model_executed: false`. See `docs/AI-EVALUATION.md`.
 
-### Static public demo (B13)
+### Advanced FP&A and audit controls (B14/B15)
 
+All commands read an explicitly selected actual and budget batch; no command
+writes a financial value or modifies a snapshot.
+
+```
+finagentos advanced aggregate --actual-batch B --budget-batch B --metric revenue \
+    --start 2026-01 --end 2026-11 [--basis LABEL] [--format json]
+finagentos advanced margin --actual-batch B --budget-batch B \
+    --kind gross_margin|operating_margin --start 2026-01 --end 2026-11
+finagentos advanced mix --actual-batch B --budget-batch B --period 2026-11 \
+    --accounts REV-SUB,REV-SVC
+finagentos advanced scenario --actual-batch B --budget-batch B \
+    --start 2026-01 --end 2026-11 [--left-label actual] [--right-label budget]
+finagentos forecast --actual-batch B --budget-batch B --base 2026-11 \
+    --target 2026-12 --base-dataset budget --scenario base-1 --version 1.0 \
+    --assumptions assumptions.json
+finagentos audit controls --actual-batch B --budget-batch B --snapshot-id S \
+    --start 2026-11 --end 2026-11 [--dimension cost_centre]
+finagentos audit export ... --out reports/audit-pack.md
+```
+
+A window that lacks any requested period is reported `partial` with the missing
+periods listed; no subtotal is printed. A forecast assumption file is a JSON
+list of `{"account": "...", "quantity_factor": "1.10", "rate_factor": "1.00"}`.
+Audit findings are deterministic reproductions, not assurance opinions; see
+`docs/B14-B15-ADVANCED-FPA-AUDIT.md`.
+
+### Static public demo (B13)
 ```
 finagentos public-demo [--out demo_site/dist] [--periods 2026-10,2026-11]
 ```

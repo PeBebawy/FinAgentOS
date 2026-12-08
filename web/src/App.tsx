@@ -15,6 +15,7 @@ import ReportsPage from "./pages/Reports";
 import AssistantPage from "./pages/Assistant";
 import VerificationPage from "./pages/Verification";
 import AuditPage from "./pages/Audit";
+import AdvancedPage from "./pages/Advanced";
 import SettingsPage from "./pages/Settings";
 
 type RouteKey =
@@ -28,6 +29,7 @@ type RouteKey =
   | "assistant"
   | "verification"
   | "audit"
+  | "advanced"
   | "settings";
 
 type Group = "Analytics" | "Intelligence" | "Management";
@@ -40,6 +42,7 @@ const ROUTES: { key: RouteKey; label: string; group: Group; element: () => React
   { key: "assistant", label: "AI assistant", group: "Intelligence", element: () => <AssistantPage /> },
   { key: "verification", label: "Verification centre", group: "Intelligence", element: () => <VerificationPage /> },
   { key: "evidence", label: "Source evidence", group: "Intelligence", element: () => <EvidencePage /> },
+  { key: "advanced", label: "Multi-period & controls", group: "Analytics", element: () => <AdvancedPage /> },
   { key: "audit", label: "Audit trail", group: "Intelligence", element: () => <AuditPage /> },
   { key: "data", label: "Data and imports", group: "Management", element: () => <DataImportsPage /> },
   { key: "reports", label: "Reports", group: "Management", element: () => <ReportsPage /> },

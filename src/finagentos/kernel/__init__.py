@@ -26,6 +26,16 @@ Data quality is later B4 scope and intentionally absent here.
 
 from __future__ import annotations
 
+from finagentos.kernel.aggregate import (
+    AggregateMargin,
+    AggregateMetric,
+    AggregateStatus,
+    aggregate_margin,
+    aggregate_metric,
+    period_window,
+    quarter_to_date,
+    year_to_date,
+)
 from finagentos.kernel.contributions import (
     DEFAULT_MATERIALITY_RATE,
     Contribution,
@@ -52,11 +62,19 @@ from finagentos.kernel.errors import (
     UnknownAccountError,
     UnknownBatchError,
 )
+from finagentos.kernel.forecast import (
+    ForecastAssumption,
+    ForecastCell,
+    ForecastResult,
+    ForecastStatus,
+    driver_forecast,
+)
 from finagentos.kernel.margins import (
     MarginKind,
     MarginLine,
     margin_lines,
 )
+from finagentos.kernel.mix import MixAccount, MixAnalysis, MixStatus, mix_analysis
 from finagentos.kernel.pnl import (
     LineKind,
     MissingReason,
@@ -66,6 +84,12 @@ from finagentos.kernel.pnl import (
     pnl_lines,
     revenue_total,
     revenue_variance,
+)
+from finagentos.kernel.scenario import (
+    ScenarioComparison,
+    ScenarioLine,
+    ScenarioStatus,
+    compare_datasets,
 )
 from finagentos.kernel.snapshot import (
     DATASET_KIND_ACTUAL,
@@ -97,6 +121,9 @@ __all__ = [
     "DEFAULT_MATERIALITY_RATE",
     "PERCENTAGE_DECIMALS",
     "AccountValue",
+    "AggregateMargin",
+    "AggregateMetric",
+    "AggregateStatus",
     "AmbiguousDatasetError",
     "Contribution",
     "ContributionEvidence",
@@ -107,6 +134,10 @@ __all__ = [
     "Decomposition",
     "DriverAssumption",
     "DuplicateDatasetLabelError",
+    "ForecastAssumption",
+    "ForecastCell",
+    "ForecastResult",
+    "ForecastStatus",
     "InvalidComparisonBasisError",
     "KernelError",
     "KernelLineage",
@@ -115,22 +146,35 @@ __all__ = [
     "MarginKind",
     "MarginLine",
     "MissingReason",
+    "MixAccount",
+    "MixAnalysis",
+    "MixStatus",
     "PnlLine",
     "PnlStatement",
     "RankingStatus",
+    "ScenarioComparison",
+    "ScenarioLine",
+    "ScenarioStatus",
     "Snapshot",
     "UnknownAccountError",
     "UnknownBatchError",
     "VarianceLine",
+    "aggregate_margin",
+    "aggregate_metric",
     "articulation_residual",
     "build_snapshot",
+    "compare_datasets",
     "contributions",
     "decompose",
     "decomposition_lines",
     "drill_through",
+    "driver_forecast",
     "margin_lines",
+    "mix_analysis",
+    "period_window",
     "pnl_lines",
     "presented_percentage",
+    "quarter_to_date",
     "residual_bound_minor_units",
     "resolve_dataset",
     "revenue_total",
@@ -138,4 +182,5 @@ __all__ = [
     "snapshot_from_reader",
     "state_digest",
     "variance_lines",
+    "year_to_date",
 ]

@@ -25,6 +25,7 @@ from finagentos.agent.errors import AgentError
 from finagentos.api.config import API_PREFIX, API_SCHEMA_VERSION, ApiConfig
 from finagentos.api.errors import ApiError, error_payload
 from finagentos.api.middleware import LocalRequestBoundary
+from finagentos.api.routes_advanced import router as advanced_router
 from finagentos.api.routes_agent import router as agent_router
 from finagentos.api.routes_core import router as core_router
 from finagentos.api.routes_financial import router as financial_router
@@ -185,6 +186,7 @@ def create_app(config: ApiConfig | None = None) -> Any:
 
     app.include_router(core_router)
     app.include_router(financial_router)
+    app.include_router(advanced_router)
     app.include_router(agent_router)
     app.include_router(reports_router)
 

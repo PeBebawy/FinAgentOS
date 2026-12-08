@@ -14,6 +14,7 @@ import type {
   VariancePayload,
   WorkspaceSummary,
 } from "./types";
+import type { AggregatePayload, AuditPayload } from "./types-advanced";
 
 const BASE = "/api/v1";
 let token: string | null = null;
@@ -148,6 +149,14 @@ export const api = {
   pnl: (workspaceId: string, snapshotId: string, period: string) =>
     request<{ pnl: PnlPayload }>(
       `/workspaces/${encodeURIComponent(workspaceId)}/snapshots/${encodeURIComponent(snapshotId)}/pnl${qs({ period })}`,
+    ),
+  aggregate: (workspaceId: string, snapshotId: string, params: { metric: string; start: string; end: string }) =>
+    request<{ aggregate: AggregatePayload }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/snapshots/${encodeURIComponent(snapshotId)}/aggregate${qs(params)}`,
+    ),
+  auditControls: (workspaceId: string, snapshotId: string, params: { start: string; end: string }) =>
+    request<{ audit: AuditPayload }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/snapshots/${encodeURIComponent(snapshotId)}/audit-controls${qs(params)}`,
     ),
   variance: (workspaceId: string, snapshotId: string, period: string) =>
     request<{ variance: VariancePayload }>(
