@@ -28,8 +28,12 @@ a browser request can supply or change a URL; redirects are refused.
 ## 2. Model identifier and required capabilities
 
 - `FINAGENTOS_LIVE_MODEL` must name the approved model exactly.
-- Required: native tool calling (`tools` + `tool_choice`), JSON object output,
-  and (for hosted) usage reporting.
+- Required: native tool calling (`tools` + `tool_choice`) and JSON object output
+  (for a tool-free request), and (for hosted) usage reporting. The adapter
+  never sends `response_format=json_object` together with native tools: the
+  tested hosted configuration returned no tool call when both were set. A
+  prose reply after tool execution is not accepted; the runtime may spend at
+  most one bounded, tool-free JSON-mode finalisation call.
 - If the model lacks tool calling the adapter refuses before any request.
 - Do not download models. For Ollama, the model must already be present in the
   local store and be named explicitly.

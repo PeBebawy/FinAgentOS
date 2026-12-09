@@ -523,10 +523,15 @@ kernel does not support is not emitted; it is never invented.
 
 ### 9.5 Provider adapters and offline operation
 
-One adapter, one request shape: `POST {base_url}/chat/completions`, OpenAI-compatible,
-`response_format={"type":"json_schema"}` where supported, with a structured tool-call
-fallback. The request payload is built **only** by the fact-pack serialiser, and a test
-asserts no field outside the documented schema is present (AC-7.2). Ollama defaults to
+One adapter, one request shape: `POST {base_url}/chat/completions`, OpenAI-compatible.
+Native tool calling (`tools` + `tool_choice: "auto"`) is sent without `response_format`;
+JSON mode (`response_format={"type":"json_object"}`) is applied only to tool-free
+requests. The two are not combined because the tested hosted configuration suppressed
+native tool calls when both were present. After tool execution the final structured
+answer is requested by prompt; a prose reply is not accepted as an answer, and the
+runtime may spend at most one bounded, tool-free JSON-mode finalisation call. The
+request payload is built **only** by the adapter, and a test asserts no field outside
+the documented schema is present (AC-7.2). Ollama defaults to
 `http://127.0.0.1:11434/v1` with no auth (local, the recommended default); Nebius is
 hosted BYOK with the key in `FINAGENTOS_API_KEY` and requires an explicit egress
 confirmation.

@@ -170,10 +170,18 @@ The API key is sent only in the `Authorization` header, is excluded from
 file is read or reused.
 
 Request shape: `POST {base_url}/chat/completions` with messages, native tool
-definitions, a deterministic `temperature: 0`, the reserved output limit and
-(where supported) JSON mode. The final answer must be one JSON object with
-`answer` and `claims`; individual claims are not validated by the adapter —
-the verifier's schema gate owns that.
+definitions, a deterministic `temperature: 0` and the reserved output limit.
+Native tool calling and JSON mode are not combined: a tool-enabled request
+sends `tools` with `tool_choice: "auto"` and no `response_format`, because
+the tested hosted configuration returned no tool call when both were set.
+JSON mode (`response_format={"type":"json_object"}`) is applied only to
+tool-free requests. The final answer must be one JSON object with `answer`
+and `claims`; individual claims are not validated by the adapter — the
+verifier's schema gate owns that. When a tool-enabled turn returns prose
+instead of that object, the adapter marks the turn unstructured and the
+runtime may spend at most one bounded, tool-free JSON-mode finalisation
+call, charged against the normal model-call budget. Prose is never treated
+as an answer and is never executed as a tool call.
 
 ## 7. Independent claim verification
 

@@ -211,7 +211,7 @@ def test_invalid_tool_call_is_a_bad_response() -> None:
     assert info.value.diagnostics.response_received is True
 
 
-def test_captured_request_structure_with_native_tools_and_json_mode() -> None:
+def test_captured_request_structure_with_native_tools_omits_json_mode() -> None:
     body = {
         "model": "test-model",
         "choices": [{"message": {"content": '{"answer": "ok", "claims": []}'}}],
@@ -225,7 +225,9 @@ def test_captured_request_structure_with_native_tools_and_json_mode() -> None:
     assert sent["temperature"] == 0
     assert sent["max_tokens"] == 256
     assert sent["tool_choice"] == "auto"
-    assert sent["response_format"] == {"type": "json_object"}
+    # LIVE-004: JSON mode suppressed the native tool call in the tested
+    # configuration, so a tool-enabled request must not impose it.
+    assert "response_format" not in sent
     assert sent["tools"][0]["type"] == "function"
     assert sent["tools"][0]["function"]["name"] == "get_pnl"
     assert "api_key" not in json.dumps(sent)
@@ -234,6 +236,20 @@ def test_captured_request_structure_with_native_tools_and_json_mode() -> None:
     assert response.response_received is True
     assert response.usage is not None
     assert response.usage.input_tokens == 11
+
+
+def test_captured_request_structure_without_tools_keeps_json_mode() -> None:
+    body = {
+        "model": "test-model",
+        "choices": [{"message": {"content": '{"answer": "ok", "claims": []}'}}],
+    }
+    transport = RecordingTransport(_response(200, body))
+    _provider(transport).complete(_request(tools=False))
+    sent = transport.calls[0]["body"]
+    assert isinstance(sent, dict)
+    assert sent["response_format"] == {"type": "json_object"}
+    assert "tools" not in sent
+    assert "tool_choice" not in sent
 
 
 # -- transport-boundary size enforcement -----------------------------------

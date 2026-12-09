@@ -1637,6 +1637,7 @@ def _cmd_agent_live(args: argparse.Namespace) -> int:
         "started_at": timestamp,
         "finished_at": timestamp,
         "stop_reason": run.response.status.value,
+        "financially_answered": run.response.financially_answered,
         "response": run.response.to_json(),
         "budget": budget,
         "provider_attempts": attempts,
@@ -1648,6 +1649,13 @@ def _cmd_agent_live(args: argparse.Namespace) -> int:
         f"Model: {settings.model}",
         f"Request: {request_id} | run: {run.audit.run_id}",
         f"Stop reason: {run.response.status.value}",
+        "Financial answer: "
+        + (
+            f"answered ({len(run.response.verified_facts)} verified fact"
+            f"{'s' if len(run.response.verified_facts) != 1 else ''})"
+            if run.response.financially_answered
+            else "NOT answered (no independently verified financial claim)"
+        ),
         f"Verified facts: {len(run.response.verified_facts)}",
         f"Budget: {budget.get('model_calls', '?')} model calls "
         f"({budget.get('failed_model_calls', 0)} failed), "

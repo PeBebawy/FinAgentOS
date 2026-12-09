@@ -7,7 +7,12 @@ import json
 from conftest import variance_claim  # type: ignore[import-not-found]
 from finagentos.agent.budget import BudgetLimits
 from finagentos.agent.errors import ProviderError, ProviderErrorKind, StopReason
-from finagentos.agent.providers.fake import ScriptedProvider, text_answer, tool_turn
+from finagentos.agent.providers.fake import (
+    ScriptedProvider,
+    text_answer,
+    tool_turn,
+    unstructured_turn,
+)
 from finagentos.agent.runtime import AgentRuntime
 from finagentos.agent.types import AgentQuestion, AgentRequest, ToolCall
 from finagentos.app.agent_service import build_agent_session
@@ -337,3 +342,125 @@ def test_verify_claim_tool_is_independent(context, session) -> None:
     # The tool output must have refused the fabricated value; the run does not
     # turn that refusal into a verified claim.
     assert run.response.verified_count == 0
+
+
+def test_prose_final_turn_spends_one_tool_free_json_finalization(context, session) -> None:
+    provider = ScriptedProvider(
+        [
+            tool_turn([ToolCall("t1", "get_budget_variance", {"account": "REV-SUB"})]),
+            unstructured_turn("I'll retrieve the November 2026 P&L and budget variance data."),
+            text_answer("The verified variance is reported above.", [variance_claim()]),
+        ]
+    )
+    run = AgentRuntime().run(REQUEST, session, context, provider, clock=_clock)
+
+    assert run.response.status is StopReason.COMPLETED
+    assert run.response.financially_answered is True
+    assert run.response.verified_count == 1
+    assert run.metadata.budget.model_calls == 3
+    # The first call offered tools, the second still did (multi-tool allowed),
+    # and only the bounded finalisation call was tool-free.
+    assert provider.calls[0].tool_names
+    assert provider.calls[1].tool_names
+    assert provider.calls[2].tool_names == ()
+    assert "one JSON object" in provider.calls[2].request_json
+
+
+def test_finalization_is_bounded_to_one_extra_call(context, session) -> None:
+    provider = ScriptedProvider(
+        [
+            tool_turn([ToolCall("t1", "get_budget_variance", {"account": "REV-SUB"})]),
+            unstructured_turn("I'll retrieve the data."),
+            unstructured_turn("I'll retrieve the data now."),
+            text_answer("never reached", []),
+        ]
+    )
+    run = AgentRuntime().run(REQUEST, session, context, provider, clock=_clock)
+
+    assert run.response.status is StopReason.PROVIDER_ERROR
+    assert run.metadata.budget.model_calls == 3
+    assert len(provider.calls) == 3
+
+
+def test_a_tool_call_on_the_finalization_turn_is_not_executed(context, session) -> None:
+    provider = ScriptedProvider(
+        [
+            tool_turn([ToolCall("t1", "get_budget_variance", {"account": "REV-SUB"})]),
+            unstructured_turn("One moment."),
+            tool_turn([ToolCall("t2", "get_pnl", {})]),
+        ]
+    )
+    run = AgentRuntime().run(REQUEST, session, context, provider, clock=_clock)
+
+    assert run.response.status is StopReason.PROVIDER_ERROR
+    assert run.metadata.budget.tool_calls == 1
+    assert tuple(trace.call_id for trace in run.audit.tool_traces) == ("t1",)
+
+
+def test_finalization_counts_against_the_model_call_budget(context, session) -> None:
+    limited = type(session)(
+        session_id=session.session_id,
+        scope=session.scope,
+        provider_name=session.provider_name,
+        model_id=session.model_id,
+        prompt_version=session.prompt_version,
+        limits=BudgetLimits(max_model_calls=2),
+        external_egress_enabled=False,
+    )
+    provider = ScriptedProvider(
+        [
+            tool_turn([ToolCall("t1", "get_budget_variance", {"account": "REV-SUB"})]),
+            unstructured_turn("I'll retrieve the data."),
+            text_answer("never reached", [variance_claim()]),
+        ]
+    )
+    run = AgentRuntime().run(REQUEST, limited, context, provider, clock=_clock)
+
+    assert run.response.status is StopReason.BUDGET_EXHAUSTED
+    assert "model_calls" in (run.metadata.detail or "")
+    assert run.metadata.budget.model_calls == 2
+    assert len(provider.calls) == 2
+
+
+def test_no_tool_and_no_claim_is_technically_complete_but_not_answered(context, session) -> None:
+    provider = ScriptedProvider(
+        [text_answer("I'll retrieve the November 2026 P&L and budget variance data.", [])]
+    )
+    run = AgentRuntime().run(REQUEST, session, context, provider, clock=_clock)
+
+    assert run.response.status is StopReason.COMPLETED
+    assert run.response.financially_answered is False
+    assert run.response.verified_count == 0
+    assert run.response.to_json()["financially_answered"] is False
+    assert any("not answered" in item for item in run.response.data_quality_limitations)
+
+
+def test_a_legitimate_refusal_stays_complete_but_is_not_financial_success(context, session) -> None:
+    provider = ScriptedProvider(
+        [
+            unstructured_turn("I cannot answer that from this snapshot."),
+            text_answer("I cannot answer that from this snapshot.", []),
+        ]
+    )
+    run = AgentRuntime().run(REQUEST, session, context, provider, clock=_clock)
+
+    assert run.response.status is StopReason.COMPLETED
+    assert run.response.financially_answered is False
+    assert run.response.verified_count == 0
+    assert len(provider.calls) == 2
+    assert provider.calls[1].tool_names == ()
+
+
+def test_structured_answer_after_tools_needs_no_finalization_call(context, session) -> None:
+    provider = ScriptedProvider(
+        [
+            tool_turn([ToolCall("t1", "get_budget_variance", {"account": "REV-SUB"})]),
+            text_answer("The verified variance is reported above.", [variance_claim()]),
+        ]
+    )
+    run = AgentRuntime().run(REQUEST, session, context, provider, clock=_clock)
+
+    assert run.response.status is StopReason.COMPLETED
+    assert run.response.financially_answered is True
+    assert run.metadata.budget.model_calls == 2
+    assert all(call.tool_names for call in provider.calls)

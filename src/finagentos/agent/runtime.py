@@ -80,6 +80,13 @@ SYSTEM_PROMPT_VERSION: Final[str] = "1.0.0"
 _MAX_CONSECUTIVE_REFUSALS: Final[int] = 3
 #: Most proposed claims one run will consider.
 _MAX_CLAIMS: Final[int] = 20
+#: One bounded, tool-free turn used only when an offered-tools turn returns
+#: prose instead of the documented structured final answer.
+_FINALIZATION_INSTRUCTION: Final[str] = (
+    "Return the final answer now as one JSON object with exactly the keys "
+    "'answer' (string) and 'claims' (array). Do not call any tool. Ground every "
+    "numeric claim only in the tool results already provided."
+)
 
 _SYSTEM_INSTRUCTIONS: Final[str] = (
     "You are a financial analyst assistant operating inside FinAgentOS. "
@@ -163,6 +170,8 @@ class AgentRuntime:
         status = StopReason.COMPLETED
         detail: str | None = None
         final_turn = False
+        finalizing = False
+        finalization_attempted = False
 
         try:
             _validate_binding(session, context)
@@ -210,7 +219,7 @@ class AgentRuntime:
                 provider_request = ProviderRequest(
                     model=session.model_id,
                     messages=tuple(messages),
-                    tools=definitions,
+                    tools=() if finalizing else definitions,
                     max_output_tokens=max_output,
                 )
                 request_digest = fingerprint(
@@ -284,6 +293,12 @@ class AgentRuntime:
                 )
 
                 if provider_response.turn.tool_calls:
+                    if finalizing:
+                        raise ProviderError(
+                            ProviderErrorKind.BAD_RESPONSE,
+                            "the tool-free finalisation turn proposed a tool call; "
+                            "it was not executed",
+                        )
                     messages.append(
                         ChatMessage(
                             role=ChatRole.ASSISTANT,
@@ -333,6 +348,31 @@ class AgentRuntime:
                         status = StopReason.TOOL_LOOP_DETECTED
                         detail = f"the model's last {consecutive_refusals} tool calls were refused"
                         break
+                    continue
+
+                if not provider_response.turn.structured_answer:
+                    # Prose is never accepted as the final answer. Spend at
+                    # most one additional, tool-free JSON-mode turn so the
+                    # authoritative tool results already retrieved can be
+                    # expressed in the documented claim contract. The extra
+                    # call is charged through the governor like any other.
+                    if finalization_attempted or finalizing:
+                        raise ProviderError(
+                            ProviderErrorKind.BAD_RESPONSE,
+                            "the final answer is not the documented structured JSON object",
+                        )
+                    finalization_attempted = True
+                    finalizing = True
+                    if provider_response.turn.content:
+                        messages.append(
+                            ChatMessage(
+                                role=ChatRole.ASSISTANT,
+                                content=provider_response.turn.content,
+                            )
+                        )
+                    messages.append(
+                        ChatMessage(role=ChatRole.USER, content=_FINALIZATION_INSTRUCTION)
+                    )
                     continue
 
                 final_turn = True

@@ -98,12 +98,19 @@ class AssistantTurn:
 
     ``claims`` are untrusted proposals in the documented typed-claim wire
     shape.  The provider never decides their status; it only transports them.
+
+    ``structured_answer`` is false when the model returned prose instead of
+    the documented JSON object on a turn where native tools were offered.
+    Such prose is not an answer: the runtime may spend one bounded, tool-free
+    finalisation call to obtain the structured object.  A tool-free request
+    is always parsed strictly, so a malformed final answer still fails.
     """
 
     content: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     claims: tuple[Mapping[str, object], ...] = ()
     text: str = ""
+    structured_answer: bool = True
 
     def __post_init__(self) -> None:
         """Validate the turn."""
@@ -111,6 +118,10 @@ class AssistantTurn:
             raise ValueError("turn content must be a string")
         if not isinstance(self.text, str):
             raise ValueError("turn text must be a string")
+        if not isinstance(self.structured_answer, bool):
+            raise ValueError("turn structured_answer must be a boolean")
+        if self.tool_calls and not self.structured_answer:
+            raise ValueError("a tool-call turn cannot also be an unstructured answer")
         if len({call.call_id for call in self.tool_calls}) != len(self.tool_calls):
             raise ValueError("tool call ids must be unique within a turn")
         for claim in self.claims:

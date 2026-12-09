@@ -24,7 +24,14 @@ from finagentos.agent.providers.base import (
 from finagentos.agent.types import ToolCall
 from finagentos.domain.serialization import canonical_json
 
-__all__ = ["RecordedCall", "ScriptedProvider", "make_response", "text_answer", "tool_turn"]
+__all__ = [
+    "RecordedCall",
+    "ScriptedProvider",
+    "make_response",
+    "text_answer",
+    "tool_turn",
+    "unstructured_turn",
+]
 
 #: Default reported usage for scripted responses (a module-level singleton so
 #: it is never constructed as a mutable argument default).
@@ -69,6 +76,25 @@ def text_answer(
         claims=tuple(dict(claim) for claim in claims),
     )
     return make_response(turn, model_id=model_id, usage=usage)
+
+
+def unstructured_turn(
+    prose: str,
+    *,
+    model_id: str = "fake-model",
+    usage: TokenUsage | None = _DEFAULT_USAGE,
+) -> ProviderResponse:
+    """Build a turn where the model answered in prose instead of JSON.
+
+    This models a real adapter's result for a tool-enabled request: the prose
+    is not an answer and carries no claims, so the runtime may spend one
+    bounded, tool-free finalisation call.
+    """
+    return make_response(
+        AssistantTurn(content=prose, structured_answer=False),
+        model_id=model_id,
+        usage=usage,
+    )
 
 
 def tool_turn(

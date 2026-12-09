@@ -142,11 +142,24 @@ class SafeResponse:
         """Return the number of independently verified facts."""
         return len(self.verified_facts)
 
+    @property
+    def financially_answered(self) -> bool:
+        """Return whether the financial question was actually answered.
+
+        Technical completion is not financial success: a run that ends
+        ``completed`` without one independently verified financial claim has
+        not answered a financial question.  A legitimate refusal or
+        clarification can still be technically complete and is reported as
+        such, but never as a successful financial answer.
+        """
+        return self.status is StopReason.COMPLETED and bool(self.verified_facts)
+
     def to_json(self) -> dict[str, object]:
         """Return the response as a canonical JSON object."""
         return {
             "request_id": self.request_id,
             "status": self.status.value,
+            "financially_answered": self.financially_answered,
             "summary": self.summary,
             "verified_facts": [fact.to_json() for fact in self.verified_facts],
             "unsupported_claims": [view.to_json() for view in self.unsupported_claims],
@@ -236,6 +249,11 @@ def build_safe_response(
 
     observations = _observations(tool_results)
     limitations = list(_limitations(tool_results))
+    if status is StopReason.COMPLETED and not facts:
+        limitations.append(
+            "no financial claim was independently verified, so the financial "
+            "question is not answered by this response"
+        )
     summary = _summary(status, facts, unsupported, unverifiable, verification)
     if answer_text:
         # The model's connective text is never a verified fact. It is kept as

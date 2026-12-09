@@ -193,7 +193,15 @@ class OpenAICompatibleProvider:
             if request.tools:
                 payload["tools"] = serialise_tools(request.tools)
                 payload["tool_choice"] = "auto"
-            if self.capabilities.supports_json_mode:
+                # Native tool calling and JSON mode are mutually exclusive in
+                # the tested configuration (DeepSeek V4.1 on Nebius Token
+                # Factory): with response_format=json_object the model stops
+                # short and never emits a tool call.  A tool-enabled request
+                # therefore imposes no response_format; the final structured
+                # answer is requested by prompt, and the runtime can spend one
+                # bounded tool-free JSON finalisation call if the model
+                # answers in prose instead.
+            elif self.capabilities.supports_json_mode:
                 payload["response_format"] = {"type": "json_object"}
             body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -208,7 +216,7 @@ class OpenAICompatibleProvider:
             )
             response_received = True
             self._check_status(response)
-            parsed = self._parse_response(response)
+            parsed = self._parse_response(response, request)
             return ProviderResponse(
                 turn=parsed.turn,
                 usage=parsed.usage,
@@ -287,8 +295,15 @@ class OpenAICompatibleProvider:
             status=status,
         )
 
-    def _parse_response(self, response: HttpResponse) -> ProviderResponse:
-        """Parse a successful body into a provider-neutral turn."""
+    def _parse_response(self, response: HttpResponse, request: ProviderRequest) -> ProviderResponse:
+        """Parse a successful body into a provider-neutral turn.
+
+        Native tool calls win over any content.  A tool-free turn must be the
+        strict structured answer and is rejected otherwise.  A turn that
+        offered tools but returned prose is marked unstructured instead of
+        being accepted as an answer; the runtime owns the bounded finalisation
+        decision and never executes prose as a tool call.
+        """
         if len(response.body) > _MAX_BODY_BYTES:
             raise ProviderError(
                 ProviderErrorKind.BAD_RESPONSE,
@@ -330,8 +345,14 @@ class OpenAICompatibleProvider:
         if tool_calls:
             turn = AssistantTurn(content=content, tool_calls=tuple(tool_calls))
         else:
-            answer, claims = parse_structured_answer(content)
-            turn = AssistantTurn(content=content, text=answer, claims=claims)
+            try:
+                answer, claims = parse_structured_answer(content)
+            except ProviderError:
+                if not request.tools:
+                    raise
+                turn = AssistantTurn(content=content, structured_answer=False)
+            else:
+                turn = AssistantTurn(content=content, text=answer, claims=claims)
         return ProviderResponse(
             turn=turn,
             usage=usage,
