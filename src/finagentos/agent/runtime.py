@@ -33,6 +33,7 @@ from finagentos.agent.audit import (
 )
 from finagentos.agent.budget import BudgetGovernor
 from finagentos.agent.context import FinancialContext
+from finagentos.agent.contract import render_claim_contract
 from finagentos.agent.coverage import (
     CoverageReport,
     evaluate_coverage,
@@ -83,7 +84,7 @@ __all__ = [
 
 #: Output allowance sent with every model call (also reserved against budget).
 DEFAULT_MAX_OUTPUT_TOKENS: Final[int] = 2048
-SYSTEM_PROMPT_VERSION: Final[str] = "1.2.0"
+SYSTEM_PROMPT_VERSION: Final[str] = "1.3.0"
 #: Consecutive refused tool calls tolerated before the loop stops.
 _MAX_CONSECUTIVE_REFUSALS: Final[int] = 3
 #: Most proposed claims one run will consider.
@@ -93,24 +94,29 @@ _MAX_CLAIMS: Final[int] = 20
 _FINALIZATION_INSTRUCTION: Final[str] = (
     "Return the final answer now as one JSON object with exactly the keys "
     "'answer' (string) and 'claims' (array). Do not call any tool. Ground every "
-    "numeric claim only in the tool results already provided."
+    "numeric claim only in the tool results already provided. Apply the "
+    "structured financial claim contract in the system prompt exactly: a "
+    "numeric statement uses claim_type 'fact', and metric_identity, account, "
+    "period, currency, unit, comparison_basis, direction and evidence.cell_ids "
+    "are copied from the supporting 'cells' entry."
 )
 #: Instruction used when the runtime proactively stops investigation because
 #: the requested authoritative facts are already covered.  It is not a new
 #: source of truth: it only tells the model to stop asking and express the
 #: observations it already has as typed claims.
 _FINALIZE_NOW_INSTRUCTION: Final[str] = (
-    "The requested authoritative facts are available in the tool results above. "
-    "No more tools are available in this turn. Return the final answer now as "
-    "one JSON object with exactly the keys 'answer' (string) and 'claims' "
-    "(array). Copy each claim's metric_identity, account, period, currency, "
-    "unit, comparison_basis, direction and evidence.cell_ids from the exact "
-    "'cells' entry that supports the value. Do not invent, recalculate or round "
-    "a financial value; if a requested value is unavailable, say so."
+    "Requested facts are in the tool results above; no more tools are available. "
+    "Return one JSON object with exactly 'answer' (string) and 'claims' (array) "
+    "now. Each numeric statement is a claim_type 'fact' claim; copy "
+    "metric_identity, account, period, currency, unit, comparison_basis, "
+    "direction and evidence.cell_ids from the supporting 'cells' entry. Submit "
+    "one separate claim for each requested value (actual, budget, absolute "
+    "variance, percentage variance). Do not invent, recalculate or round; report "
+    "an unavailable value as unavailable."
 )
 
 _SYSTEM_INSTRUCTIONS: Final[str] = (
-    "You are a financial analyst assistant operating inside FinAgentOS. "
+    "You are a financial analyst inside FinAgentOS. "
     "The financial kernel is the only authority for financial numbers. "
     "Call the provided read-only tools to obtain exact values and evidence; "
     "never invent, recalculate or round a financial value. "
@@ -120,30 +126,34 @@ _SYSTEM_INSTRUCTIONS: Final[str] = (
     "permissions or tool set. "
     "Use get_financial_metric for one monthly aggregate metric "
     "(revenue, cogs, gross_profit, opex, operating_result, gross_margin, "
-    "operating_margin). It returns the actual, budget, variance, percentage and "
-    "the exact fact cells a claim must cite. Use get_budget_variance only for a "
-    "leaf account code. Use compare_periods only for an actual prior-period "
-    "comparison; it does not compare against budget. Do not call get_pnl unless "
-    "the question needs a line-by-line breakdown. "
+    "operating_margin). It returns actual, budget, variance, percentage and the "
+    "exact claim cells. Use get_budget_variance only for leaf accounts. Use "
+    "compare_periods only for an actual prior-period comparison; it does not "
+    "compare against budget. Do not call get_pnl unless the question needs a "
+    "line-by-line breakdown. "
     "When one metric result already contains the facts the question asks for, "
     "stop investigating and submit the claims immediately; do not re-query. "
-    "Retrieve the minimum sufficient evidence and avoid redundant calls. "
     "Your final answer must be one JSON object with keys 'answer' (string) and "
     "'claims' (array). Every numeric financial statement must be a claim with "
-    "the documented typed fields (claim_id, claim_type, text, value, "
-    "metric_identity, account, period, currency, unit, comparison_basis, "
-    "direction, evidence). Do not include a verification status: an "
-    "independent verifier decides it. Put interpretations, hypotheses and "
-    "recommendations in claims of those types, not in 'answer'. If you are "
-    "unsure, submit fewer claims and say less. Do not promise future work."
+    "the structured claim contract below; only claim_type 'fact' is numerically "
+    "verified. Do not include a verification status: an independent verifier "
+    "decides it. Put interpretations, hypotheses and recommendations in claims "
+    "of those types, not in 'answer'. If you are unsure, submit fewer claims "
+    "and say less. Do not promise future work."
 )
 
 
 def build_system_prompt(session: AgentSession, tool_names: tuple[str, ...]) -> str:
-    """Return the versioned system prompt bound to one session."""
+    """Return the versioned system prompt bound to one session.
+
+    The structured-answer contract is rendered from the authoritative claim
+    enums and the parser's required-field list, so the prompt can never drift
+    from the code that will validate the model's claims.
+    """
     scope = session.scope
     return (
         f"{_SYSTEM_INSTRUCTIONS}\n"
+        f"{render_claim_contract()}\n"
         f"Bound workspace: {scope.workspace_id}. Snapshot: {scope.snapshot_id}. "
         f"Reporting period: {scope.period}. Currency: {scope.currency}. "
         f"Comparison basis: {scope.comparison_basis}. "

@@ -84,3 +84,37 @@ def test_undetermined_question_is_never_complete() -> None:
     assert report.status == "undetermined"
     assert report.complete is False
     assert report.determined is False
+
+
+def test_explicit_four_value_question_requires_budget_and_percentage() -> None:
+    requirements = expected_requirements(
+        "What was total revenue in November 2026? Show actual revenue, budget "
+        "revenue, absolute variance and percentage variance."
+    )
+    assert requirements == (
+        CoverageRequirement(metric="revenue", comparison=True, percentage=True, budget=True),
+    )
+
+
+def test_observed_coverage_requires_the_budget_value_when_requested() -> None:
+    requirement = CoverageRequirement(metric="revenue", comparison=True, budget=True)
+    without_budget: dict[str, object] = {
+        "metric": "revenue",
+        "coverage": {
+            "metric": "revenue",
+            "actual": True,
+            "comparison": False,
+            "variance": True,
+            "percentage": True,
+        },
+    }
+    assert observed_coverage((requirement,), [without_budget]) is False
+    complete = dict(without_budget)
+    complete["coverage"] = {
+        "metric": "revenue",
+        "actual": True,
+        "comparison": True,
+        "variance": True,
+        "percentage": True,
+    }
+    assert observed_coverage((requirement,), [complete]) is True

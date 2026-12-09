@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import decimal
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
@@ -298,7 +299,7 @@ def build_safe_response(
             "no financial claim was independently verified, so the financial "
             "question is not answered by this response"
         )
-    summary = _summary(status, facts, unsupported, unverifiable, verification, coverage)
+    summary = _summary(status, facts, unsupported, unverifiable, verification, coverage, rejected)
     if answer_text:
         # The model's connective text is never a verified fact. It is kept as
         # an interpretation only when it adds no numeric assertion; a numeric
@@ -794,12 +795,25 @@ def _summary(
     unverifiable: list[ClaimView],
     verification: VerificationResult | None,
     coverage: CoverageReport | None,
+    rejected: Sequence[ClaimView],
 ) -> str:
     """Return a trust-labelled summary that asserts no unverified number."""
     if verification is None:
         return f"The run ended {status.value} before independent verification."
     total = len(facts) + len(unsupported) + len(unverifiable)
     if total == 0:
+        if rejected:
+            count = len(rejected)
+            subject = (
+                "proposed financial claim was" if count == 1 else ("proposed financial claims were")
+            )
+            return (
+                f"The run ended {status.value}. {count} {subject} rejected before "
+                "verification (unsupported claim type, missing or malformed field, "
+                "or a forbidden verification status), so no claim-level verification "
+                "was performed and no claim was verified. The authoritative kernel "
+                "observations are reported without a verified claim."
+            )
         return (
             f"The run ended {status.value}. No machine-checkable financial claim was "
             "proposed, so no claim-level verification was performed; the authoritative "
@@ -810,6 +824,12 @@ def _summary(
         f"claim{'s' if total != 1 else ''} {'were' if total != 1 else 'was'} independently "
         f"verified; {len(unsupported)} unsupported and {len(unverifiable)} unverifiable."
     )
+    if rejected:
+        count = len(rejected)
+        text += (
+            f" {count} further proposed claim{'s were' if count != 1 else ' was'} "
+            "rejected before verification."
+        )
     if coverage is not None and coverage.determined and status is StopReason.COMPLETED:
         if coverage.complete:
             text += " Coverage of the recognised requested metrics is complete and verified."

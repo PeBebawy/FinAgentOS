@@ -30,6 +30,7 @@ from finagentos.verify.errors import ClaimSchemaError
 from finagentos.verify.reasons import ReasonCode
 
 __all__ = [
+    "CLAIM_REQUIRED_FIELDS",
     "ClaimType",
     "ComparisonBasis",
     "ComparisonIdentity",
@@ -393,7 +394,7 @@ class FinancialClaim:
 
 #: Fields a schema-complete claim must carry.  ``account`` is present with
 #: ``None`` for a derived metric; the key itself is still required.
-_REQUIRED_FIELDS: Final[tuple[str, ...]] = (
+CLAIM_REQUIRED_FIELDS: Final[tuple[str, ...]] = (
     "claim_id",
     "claim_type",
     "text",
@@ -407,6 +408,8 @@ _REQUIRED_FIELDS: Final[tuple[str, ...]] = (
     "direction",
     "evidence",
 )
+
+_REQUIRED_FIELDS: Final[tuple[str, ...]] = CLAIM_REQUIRED_FIELDS
 
 
 def _required(data: Mapping[str, object], key: str) -> object:

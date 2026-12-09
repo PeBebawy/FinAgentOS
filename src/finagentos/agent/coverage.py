@@ -112,11 +112,18 @@ _COMPARISON_MARKERS: Final[tuple[str, ...]] = (
 
 @dataclass(frozen=True, slots=True)
 class CoverageRequirement:
-    """One aggregate metric a supported question asks for."""
+    """One aggregate metric a supported question asks for.
+
+    ``budget`` means the comparison amount itself was explicitly requested
+    ("actual revenue, budget revenue, ..."), which is a separate fact from the
+    variance.  ``comparison`` means the question asks how the actual compared
+    with budget, so a verified variance is required.
+    """
 
     metric: str
     comparison: bool = False
     percentage: bool = False
+    budget: bool = False
 
     def to_json(self) -> dict[str, object]:
         """Return the requirement as a canonical JSON object."""
@@ -124,6 +131,7 @@ class CoverageRequirement:
             "metric": self.metric,
             "comparison": self.comparison,
             "percentage": self.percentage,
+            "budget": self.budget,
         }
 
 
@@ -180,6 +188,10 @@ def expected_requirements(question: str) -> tuple[CoverageRequirement, ...]:
         return ()
     comparison = any(marker in text for marker in _COMPARISON_MARKERS)
     percentage = bool(re.search(r"\bpercent(?:age)?\b|%", text))
+    # An explicit "actual ... budget" enumeration asks for the comparison
+    # amount itself, which a variance claim does not supply.  A bare "compare
+    # with budget" asks only how the two differ, so it does not set this flag.
+    budget = "budget" in text and "actual" in text
     metrics: list[str] = []
     if "gross margin" in text:
         metrics.append("gross_margin")
@@ -204,44 +216,85 @@ def expected_requirements(question: str) -> tuple[CoverageRequirement, ...]:
                 metric=metric,
                 comparison=comparison and metric not in _MARGIN_METRICS,
                 percentage=percentage and metric not in _MARGIN_METRICS,
+                budget=budget,
             )
         )
     return tuple(requirements)
 
 
+#: Cell role -> coverage role.  The authenticated budget cell is named
+#: ``comparison`` in the metric identity; coverage reports it as ``budget``.
+_COVERAGE_ROLES: Final[dict[str, str]] = {
+    "actual": "actual",
+    "comparison": "budget",
+    "budget": "budget",
+    "variance": "variance",
+    "variance_pct": "percentage",
+    "pct": "percentage",
+    "difference": "difference",
+}
+
+#: Missing-role labels in the order a reader expects them.
+_REQUIRED_ROLE_ORDER: Final[tuple[str, ...]] = (
+    "actual",
+    "budget",
+    "variance",
+    "percentage",
+    "difference",
+)
+
+
 def _claim_metric_role(metric_identity: str) -> tuple[str, str] | None:
-    """Return ``(canonical metric, role)`` for a verified claim identity."""
+    """Return ``(canonical metric, coverage role)`` for a verified claim."""
     parts = metric_identity.split(":")
     if len(parts) < 4:
         return None
     if parts[0] == "aggregate" and parts[1] == "pnl" and parts[2] == "month":
-        return parts[3], parts[-1]
+        return parts[3], _COVERAGE_ROLES.get(parts[-1], parts[-1])
     if parts[0] == "aggregate" and parts[1] == "margin" and parts[2] == "month":
-        return parts[3], parts[-1]
+        return parts[3], _COVERAGE_ROLES.get(parts[-1], parts[-1])
     if parts[0] == "margin":
-        return parts[1], parts[-1]
+        return parts[1], _COVERAGE_ROLES.get(parts[-1], parts[-1])
     if parts[0] == "pnl":
         metric = parts[1]
         last = parts[-1]
-        if last in {"actual", "budget", "pct"}:
-            return metric, last
+        if last in {"actual", "budget", "pct", "comparison"}:
+            return metric, _COVERAGE_ROLES[last]
         if len(parts) == 4:
             # The absolute variance cell uses the line's base identity.
             return metric, "variance"
     return None
 
 
+def _required_roles(requirement: CoverageRequirement) -> set[str]:
+    """Return the verified roles one requirement demands."""
+    required = {"actual"}
+    if requirement.budget:
+        required.add("budget")
+    if requirement.metric in _MARGIN_METRICS:
+        if requirement.comparison:
+            required.add("difference")
+        return required
+    if requirement.comparison:
+        required.add("variance")
+    if requirement.percentage:
+        required.add("percentage")
+    return required
+
+
+def _missing_roles(requirement: CoverageRequirement, roles: set[str]) -> list[str]:
+    """Return the ordered ``metric:role`` labels still missing."""
+    required = _required_roles(requirement)
+    return [
+        f"{requirement.metric}:{role}"
+        for role in _REQUIRED_ROLE_ORDER
+        if role in required and role not in roles
+    ]
+
+
 def _is_satisfied(requirement: CoverageRequirement, roles: set[str]) -> bool:
     """Return whether a verified role set satisfies one requirement."""
-    if "actual" not in roles:
-        return False
-    if requirement.metric in _MARGIN_METRICS:
-        return not requirement.comparison or "difference" in roles
-    if requirement.comparison and "variance" not in roles:
-        return False
-    if requirement.percentage:
-        return bool({"pct", "variance_pct"} & roles)
-    return True
+    return _required_roles(requirement) <= roles
 
 
 def evaluate_coverage(
@@ -264,10 +317,7 @@ def evaluate_coverage(
             status="partial",
             requirements=tuple(requirements),
             covered=(),
-            missing=tuple(
-                f"{item.metric}:actual" + (":comparison" if item.comparison else "")
-                for item in requirements
-            ),
+            missing=tuple(label for item in requirements for label in _missing_roles(item, set())),
             verified_count=0,
         )
     verified_ids = {
@@ -291,15 +341,7 @@ def evaluate_coverage(
         if _is_satisfied(requirement, roles):
             covered.append(requirement.metric)
             continue
-        if "actual" not in roles:
-            missing.append(f"{requirement.metric}:actual")
-        if requirement.metric in _MARGIN_METRICS:
-            if requirement.comparison and "difference" not in roles:
-                missing.append(f"{requirement.metric}:difference")
-        elif requirement.comparison and "variance" not in roles:
-            missing.append(f"{requirement.metric}:variance")
-        if requirement.percentage and not ({"pct", "variance_pct"} & roles):
-            missing.append(f"{requirement.metric}:percentage")
+        missing.extend(_missing_roles(requirement, roles))
     status = "complete" if not missing else "partial"
     return CoverageReport(
         status=status,
@@ -343,9 +385,14 @@ def observed_coverage(
             return False
         if coverage.get("actual") is not True:
             return False
+        if requirement.budget and coverage.get("comparison") is not True:
+            return False
         if requirement.metric in _MARGIN_METRICS:
             if requirement.comparison and coverage.get("difference") is not True:
                 return False
-        elif requirement.comparison and coverage.get("variance") is not True:
-            return False
+        else:
+            if requirement.comparison and coverage.get("variance") is not True:
+                return False
+            if requirement.percentage and coverage.get("percentage") is not True:
+                return False
     return True

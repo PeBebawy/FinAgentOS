@@ -192,6 +192,19 @@ recommendation), `text`, an exact decimal `value`, `metric_identity`,
 `account`, `period`, `currency`, `unit` (kind + power-of-ten scale),
 `comparison_basis`, `direction` and evidence (`cell_ids`, `row_ids`).
 
+The model-facing structured-answer contract is rendered at prompt-build time
+from the authoritative parser definitions (`agent/contract.py`): the
+`ClaimType`, `UnitKind`, `ComparisonBasis` and `Direction` enums and the
+parser's required-field list. Prompt version `1.3.0` therefore cannot drift
+from the code that validates the claims. The contract states that a numeric
+statement must be `claim_type: "fact"`, that `value` is an exact decimal
+string (never a JSON number), that `unit` carries both `kind` and `scale`, and
+that `metric_identity`, `account`, `period`, `currency`, `comparison_basis`,
+`direction` and `evidence.cell_ids` are copied from the supporting tool
+`cells` entry. It includes one schema-valid generic example, contains no
+snapshot amount and is present in every request, including the tool-free
+finalization turn.
+
 The runtime calls the existing verifier with the **authenticated** fact pack
 built by `fact_pack_from_snapshot`; a model-supplied digest, status or
 evidence reference is never trusted. The verifier applies its documented
@@ -220,14 +233,17 @@ limitations remain, and `verified_count` is zero.
 A verified fact is not automatically a complete answer. The runtime derives a
 small set of recognised aggregate requirements from the question (`revenue`,
 `cogs`, `gross_profit`, `opex`, `operating_result`, `gross_margin`,
-`operating_margin`, plus whether a budget comparison and percentage are asked
-for). Questions naming a leaf account, a driver, a period comparison or an
-open-ended investigation produce no requirement and are reported as
-`undetermined` rather than guessed.
+`operating_margin`, plus whether a budget comparison, the budget amount itself
+and a percentage are asked for). An explicit "actual ... budget" enumeration
+requires a separately verified budget claim; a bare "compare with budget"
+requires the variance but not a separate budget claim. Questions naming a leaf
+account, a driver, a period comparison or an open-ended investigation produce
+no requirement and are reported as `undetermined` rather than guessed.
 
 Coverage is evaluated only from independently verified claims:
-`complete`, `partial` (with the missing roles listed) or `undetermined`. The
-response exposes `financially_answered` (at least one verified fact, kept for
+`complete`, `partial` (with the missing roles listed, e.g. `revenue:budget`,
+`revenue:variance`, `revenue:percentage`) or `undetermined`. The response
+exposes `financially_answered` (at least one verified fact, kept for
 compatibility), `financially_complete` (every recognised requirement verified)
 and `answer_status` (`complete_verified`, `partial_verified`,
 `verified_unscoped`, `evidence_retrieved`, `no_verified_claims`,
@@ -241,11 +257,19 @@ investigation. If the next call would consume that reserve, it either
 finalizes from the observations already retrieved or stops as
 `budget_exhausted` with the exhausted dimension recorded in metadata and audit.
 When `get_financial_metric` observations already cover the recognised
-requirements, tools are withdrawn and the next call must emit the structured
-answer. An identical tool request is executed once; a repeat receives a compact
+requirements (including an explicitly requested budget amount and percentage),
+tools are withdrawn and the next call must emit the structured answer. An
+identical tool request is executed once; a repeat receives a compact
 reference (`duplicate_of_call_id`, `result_sha256`) to the earlier authoritative
 tool message instead of a second full payload. The provider protocol is
-preserved: every original tool call still receives a tool message.
+preserved: every original tool call still receives a tool message. The
+structured-answer contract remains in the system prompt of the tool-free
+finalization turn, so the model always sees the exact supported claim types
+and required fields.
+
+When every proposed claim fails the schema gate, the response summary says how
+many claims were rejected before verification and that none were verified; it
+never reports a rejected batch as "no claim proposed" or as verified.
 
 ## 8. Audit and persistence
 
