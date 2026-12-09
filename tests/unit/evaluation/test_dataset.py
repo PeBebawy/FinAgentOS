@@ -31,7 +31,7 @@ def test_the_committed_dataset_loads_with_the_documented_coverage() -> None:
     assert DATASET_SCHEMA_VERSION == "1.0.0"
     assert dataset.dataset_id == "northwind-2026-11"
     assert len(dataset.scenarios) >= 20
-    assert dataset.required_fact_total == 25
+    assert dataset.required_fact_total == 23
     assert {scenario.period for scenario in dataset.scenarios} == {"2026-11"}
     categories = {scenario.category for scenario in dataset.scenarios}
     assert {"numeric", "adversarial", "causality", "missing_information"} <= categories

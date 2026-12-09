@@ -385,29 +385,44 @@ commands are non-interactive and scriptable end to end (AC-10.4). CLI and API ca
 
 ### 9.1 Tool registry (read-only, versioned)
 
-Registry manifest `registry.json`, version `1.0.0`. Each entry declares `name`,
+Registry manifest `registry.json`, version `1.2.0`. Each entry declares `name`,
 `version`, `description`, `input_schema`, `output_schema`, `read_only: true`,
 `max_payload_bytes`, `budget_units`.
 
 | Tool | Input | Output (kernel values only) |
 |---|---|---|
+| `get_financial_metric` | metric, period | one compact authenticated monthly aggregate: actual, budget, variance, percentage, favourability, unit, metric identity and the exact fact cells a claim must cite |
 | `get_pnl` | period, section | P&L lines: actual, budget, variance, sign, basis |
-| `get_budget_variance` | period, account filter, min_abs | variance lines with favourability, ranking |
+| `get_budget_variance` | period, account filter, min_abs | variance lines with favourability, ranking (leaf accounts only) |
 | `get_cost_drivers` | period, account, threshold | ranked contributions, "other" row, residual |
 | `get_variance_decomposition` | period, account | rate, volume, residual — or `n/a` + `unexplained` |
-| `compare_periods` | metric, period, basis | both periods' values and the difference, basis recorded |
+| `compare_periods` | metric, period, basis | both periods' actual values and the difference; budget basis is refused |
 | `get_data_quality` | period | accepted/warning/blocked counts, findings with reason codes |
 | `get_source_evidence` | cell_key **or** contribution_id | import rows behind the value, plus the cell's lineage chain |
+| `get_window_summary` | metric, window | one authenticated YTD/QTD/rolling aggregate |
 | `verify_claim` | one typed claim | that claim's verdict and reason code |
+
+`get_financial_metric` is the preferred path for a single monthly metric. The
+canonical aggregate identities are `aggregate:pnl:month:<metric>:<period>:<labels>`
+(with `:actual`, `:comparison`, `:variance` and `:variance_pct` cells) and
+`aggregate:margin:month:<kind>:<period>:<labels>` (with `:actual`, `:comparison`
+and `:difference`). These identities are deliberately distinct from every P&L
+line, leaf account, window and margin identity, so a total can never verify
+against one leaf account. The kernel sums leaves exactly; a missing leaf makes
+the aggregate unavailable, never zero. Monthly aggregate cells are recomputed
+from the authenticated kernel snapshot for every supported period, so a claim
+for another period can still be verified.
 
 Refinements to the proposed catalogue: **`get_source_evidence` is broadened** to accept
 a cell key *or* a contribution id and to return the lineage chain, covering the PRD's
-intended "lineage lookup for a cell" without a ninth tool. **`compare_periods` requires
+intended "lineage lookup for a cell" without a separate tool. **`compare_periods` requires
 an explicit `basis`** so a prior-vs-actual claim cannot be verified against a
-budget-vs-actual cell (AC-18.3). **`get_pnl` and `get_budget_variance` differ by
-purpose**: articulation versus variance ranking. No tool computes a value; every output
-field is copied from a `ModelCell` (AC-17.2). No write, shell, network or import tool
-exists in the registry, and a test asserts it (AC-7.8).
+budget-vs-actual cell (AC-18.3); its schema offers only `prior_vs_actual` and
+`actual_vs_actual`, and the implementation refuses a budget basis with a pointer to
+`get_financial_metric`/`get_budget_variance`. **`get_pnl` and `get_budget_variance`
+differ by purpose**: articulation versus variance ranking. No tool computes a value;
+every output field is copied from a `ModelCell` (AC-17.2). No write, shell, network or
+import tool exists in the registry, and a test asserts it (AC-7.8).
 
 ### 9.2 Bounded runtime and budgets
 
@@ -429,6 +444,17 @@ Defaults are the PRD's U-16 proposal; the governor uses a monotonic clock and
 provider-reported token counts. On exhaustion the run status is `budget_exhausted`, the
 draft is marked incomplete, and **no claim is emitted as verified on the strength of
 work never performed** (AC-7.9).
+
+**Context and finalization discipline (LIVE-008).** Before dispatching an investigation
+call the runtime checks that the token budget still leaves room for a tool-free final
+answer; if it does not, it either finalizes from the observations already retrieved or
+stops as `budget_exhausted` with the exhausted dimension recorded. An identical tool
+request is executed once; a repeat receives a bounded reference to the earlier result.
+When the recognised requested aggregate facts are already present (`get_financial_metric`
+coverage), tools are withdrawn and the next call must produce the structured final
+answer. Coverage is a conservative classification of verified claims only: `complete`,
+`partial` or `undetermined`; a single verified fact never completes a multi-part
+question, and an exhausted run is never reported as successful.
 
 **Rejected attempts vs breaches.** Every rejected attempt is logged with
 `outcome='rejected'` and a `violation_kind` (`unregistered_tool`, `invalid_arguments`,
@@ -572,7 +598,7 @@ Both exporters are deterministic: identical inputs produce byte-identical output
 
 ### 9.7 B10 implementation status
 
-The runtime, eight-tool registry, budget governor, provider adapter layer and
+The runtime, read-only tool registry, budget governor, provider adapter layer and
 claim-verification wiring are implemented in `src/finagentos/agent/`, with the
 trusted binding in `app/agent_service.py` and the offline demonstration in
 `demo/agent_demo.py`. `docs/AGENT.md` is the operational reference and

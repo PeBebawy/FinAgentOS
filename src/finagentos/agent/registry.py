@@ -41,7 +41,7 @@ __all__ = [
 ]
 
 #: The registry manifest version (docs/ARCHITECTURE.md §9.1).
-REGISTRY_VERSION: Final[str] = "1.1.0"
+REGISTRY_VERSION: Final[str] = "1.2.0"
 
 _IDENTIFIER: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 _DECIMAL: Final[re.Pattern[str]] = re.compile(r"^-?\d{1,28}(?:\.\d{1,12})?$")

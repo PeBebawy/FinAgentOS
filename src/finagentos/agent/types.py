@@ -316,6 +316,8 @@ class ExecutionMetadata:
     started_at: str | None = None
     finished_at: str | None = None
     detail: str | None = None
+    budget_dimension: str | None = None
+    finalization_reason: str | None = None
 
     def to_json(self) -> dict[str, object]:
         """Return the metadata as a canonical JSON object."""
@@ -331,6 +333,8 @@ class ExecutionMetadata:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "detail": self.detail,
+            "budget_dimension": self.budget_dimension,
+            "finalization_reason": self.finalization_reason,
             "budget": {
                 "model_calls": self.budget.model_calls,
                 "failed_model_calls": self.budget.failed_model_calls,

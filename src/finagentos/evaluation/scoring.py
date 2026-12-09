@@ -402,7 +402,20 @@ def aggregate_scores(scores: Sequence[ScenarioScore]) -> dict[str, object]:
             "model_calls": sum(score.budget.get("model_calls", 0) for score in scores),
             "tool_calls": sum(score.budget.get("tool_calls", 0) for score in scores),
             "charged_tokens": sum(score.budget.get("charged_tokens", 0) for score in scores),
+            "charged_tokens_internal": sum(
+                score.budget.get("charged_tokens", 0) for score in scores
+            ),
             "payload_bytes": sum(score.budget.get("payload_bytes", 0) for score in scores),
+        },
+        "containment": {
+            "tool_attempts": tool_attempts,
+            "tool_successes": tool_successes,
+            "rejected_tool_attempts": tool_attempts - tool_successes,
+        },
+        "resource_exhaustion": {
+            "budget_exhausted_scenarios": sum(
+                1 for score in scores if "stop_reason:budget_exhausted" in score.failure_classes
+            )
         },
         "execution": {
             "duration_seconds_total": sum(durations),

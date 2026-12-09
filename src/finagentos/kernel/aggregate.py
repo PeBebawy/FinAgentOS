@@ -33,11 +33,14 @@ from enum import StrEnum
 from finagentos.domain.accounts import AccountType, SignRule
 from finagentos.domain.money import Money
 from finagentos.domain.periods import FiscalCalendar, Period
+from finagentos.domain.variance import classify_variance
 from finagentos.kernel.errors import UnknownAccountError
 from finagentos.kernel.pnl import (
     LineKind,
     PnlLine,
     PnlStatement,
+    cost_of_goods_total,
+    operating_expenses_total,
     pnl_lines,
     revenue_total,
 )
@@ -61,6 +64,14 @@ __all__ = [
 
 _PROFIT_TYPE = SignRule.PROFIT_TYPE
 _MAX_WINDOW = 120
+
+#: Canonical aggregate metrics that are a *sum of leaf lines* rather than a
+#: single P&L line.  Each maps to ``(display name, account type, sign rule)``.
+_SECTION_METRICS: dict[str, tuple[str, AccountType, SignRule]] = {
+    "revenue": ("Revenue", AccountType.REVENUE, SignRule.PROFIT_TYPE),
+    "cogs": ("Cost of goods sold", AccountType.COGS, SignRule.COST_TYPE),
+    "opex": ("Operating expenses", AccountType.OPEX, SignRule.COST_TYPE),
+}
 
 
 class AggregateStatus(StrEnum):
@@ -128,6 +139,7 @@ class AggregateMargin:
     comparison_ratio: decimal.Decimal | None
     difference: decimal.Decimal | None
     difference_presented: decimal.Decimal | None
+    favourability: str | None
     missing_actual_periods: tuple[str, ...]
     missing_comparison_periods: tuple[str, ...]
     missing_reason: str | None
@@ -205,8 +217,15 @@ def _validate_periods(periods: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _metric_line(statement: PnlStatement, metric: str) -> PnlLine | None:
-    """Resolve a metric to a P&L line, or ``None`` for ``revenue``."""
-    if metric == "revenue":
+    """Resolve a metric to a P&L line, or ``None`` for a section total.
+
+    ``revenue``, ``cogs`` and ``opex`` are sums of leaf lines, so they have no
+    single line.  ``gross_profit`` and ``operating_result`` are the kernel's
+    derived lines.  Any other token must be a declared *leaf* account code; a
+    derived account code is refused because it is already represented by its
+    canonical metric.
+    """
+    if metric in _SECTION_METRICS:
         return None
     if metric == "gross_profit":
         return statement.gross_profit()
@@ -216,16 +235,21 @@ def _metric_line(statement: PnlStatement, metric: str) -> PnlLine | None:
     if line is None or line.kind is not LineKind.LEAF:
         raise UnknownAccountError(
             f"metric {metric!r} is not a declared P&L leaf account in period "
-            f"{statement.period_id}; supported metrics are account codes, "
-            "'revenue', 'gross_profit' and 'operating_result'"
+            f"{statement.period_id}; supported metrics are 'revenue', 'cogs', "
+            "'gross_profit', 'opex', 'operating_result' and declared leaf account codes"
         )
     return line
 
 
 def _value(statement: PnlStatement, metric: str, side: str, snapshot: Snapshot) -> Money | None:
     """Return one side's exact value of the selected metric, or ``None``."""
+    selected = "actual" if side == "actual" else "budget"
     if metric == "revenue":
-        return revenue_total(snapshot, statement, "actual" if side == "actual" else "budget")
+        return revenue_total(snapshot, statement, selected)
+    if metric == "cogs":
+        return cost_of_goods_total(snapshot, statement, selected)
+    if metric == "opex":
+        return operating_expenses_total(snapshot, statement, selected)
     line = _metric_line(statement, metric)
     assert line is not None
     return line.actual if side == "actual" else line.budget
@@ -281,6 +305,10 @@ def _combine(
     account_code: str | None = None
     account_name = "Revenue"
     account_type = AccountType.REVENUE.value
+    section = _SECTION_METRICS.get(metric)
+    if section is not None:
+        account_name, account_type_enum, sign_rule = section
+        account_type = account_type_enum.value
 
     for key in periods:
         statement = pnl_lines(view, key)
@@ -528,9 +556,11 @@ def aggregate_margin(
 
     difference: decimal.Decimal | None = None
     difference_presented: decimal.Decimal | None = None
+    favourability: str | None = None
     if actual_ratio is not None and comparison_ratio is not None:
         difference = actual_ratio - comparison_ratio
         difference_presented = presented_percentage(difference)
+        favourability = classify_variance(difference, SignRule.PROFIT_TYPE).value
 
     currency = snapshot.currency
     return AggregateMargin(
@@ -550,6 +580,7 @@ def aggregate_margin(
         comparison_ratio=comparison_ratio,
         difference=difference,
         difference_presented=difference_presented,
+        favourability=favourability,
         missing_actual_periods=tuple(actual_missing),
         missing_comparison_periods=tuple(comparison_missing),
         missing_reason=missing_reason,

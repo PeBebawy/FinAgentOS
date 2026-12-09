@@ -118,6 +118,10 @@ class AgentAuditRecord:
     provider_attempts: tuple[ProviderAttemptTrace, ...] = ()
     started_at: str | None = None
     finished_at: str | None = None
+    detail: str | None = None
+    budget_dimension: str | None = None
+    finalization_reason: str | None = None
+    coverage: dict[str, object] | None = None
 
     def to_json(self) -> dict[str, object]:
         """Return the audit record as a canonical JSON object."""
@@ -135,6 +139,10 @@ class AgentAuditRecord:
             "stop_reason": self.stop_reason.value,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "detail": self.detail,
+            "budget_dimension": self.budget_dimension,
+            "finalization_reason": self.finalization_reason,
+            "coverage": None if self.coverage is None else dict(self.coverage),
             "tool_calls": [trace.to_json() for trace in self.tool_traces],
             "provider_calls": [call.to_json() for call in self.provider_calls],
             "provider_attempts": [attempt.to_json() for attempt in self.provider_attempts],

@@ -1,4 +1,4 @@
-"""The eight documented financial tools (B10.2).
+"""The documented financial tools (B10.2, LIVE-008).
 
 Each handler is a thin adapter: it validates nothing itself (the registry
 does that), calls one method on the bound, read-only financial context and
@@ -38,6 +38,16 @@ def _period(arguments: Mapping[str, object], context: FinancialContext) -> str:
     if value is None:
         return context.period
     return str(value)
+
+
+def _get_financial_metric(
+    arguments: Mapping[str, object], services: ToolServices
+) -> dict[str, object]:
+    """Return one compact, authenticated monthly financial metric."""
+    return services.context.financial_metric(
+        metric=str(arguments["metric"]),
+        period=_period(arguments, services.context),
+    )
 
 
 def _get_pnl(arguments: Mapping[str, object], services: ToolServices) -> dict[str, object]:
@@ -171,14 +181,53 @@ def _verify_claim(arguments: Mapping[str, object], services: ToolServices) -> di
 
 
 def build_specs() -> tuple[ToolSpec, ...]:
-    """Return the eight documented tool specifications."""
+    """Return the documented tool specifications."""
     return (
+        ToolSpec(
+            name="get_financial_metric",
+            version="1.0.0",
+            description=(
+                "PREFERRED for a single monthly financial metric. Returns one compact "
+                "authenticated aggregate: actual, budget (comparison), absolute variance, "
+                "relative variance (or an explicit reason), favourability, currency, unit, "
+                "period, metric identity and the exact fact cells a claim must cite. "
+                "Supported metrics: revenue (total revenue), cogs (cost of goods sold), "
+                "gross_profit, opex (operating expenses), operating_result, gross_margin, "
+                "operating_margin. These are aggregate metrics, not leaf accounts. Use "
+                "get_budget_variance instead for a leaf account code. Actual-versus-budget "
+                "only; use compare_periods for a prior-period comparison."
+            ),
+            input_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "metric": {
+                        "type": "string",
+                        "enum": [
+                            "revenue",
+                            "cogs",
+                            "gross_profit",
+                            "opex",
+                            "operating_result",
+                            "gross_margin",
+                            "operating_margin",
+                        ],
+                        "maxLength": 30,
+                    },
+                    "period": _PERIOD,
+                },
+                "required": ["metric"],
+            },
+            output_schema="finagentos.financial_metric.v1",
+            handler=_get_financial_metric,
+        ),
         ToolSpec(
             name="get_pnl",
             version="1.0.0",
             description=(
-                "Authoritative monthly P&L: actual and budget values per line, "
-                "unavailable values preserved with their reason. Read-only."
+                "Full monthly P&L: every leaf line plus gross-profit and operating-result "
+                "derived lines, with actual and budget values and unavailable reasons. "
+                "Large payload; prefer get_financial_metric for one metric."
             ),
             input_schema={
                 "type": "object",
@@ -207,8 +256,11 @@ def build_specs() -> tuple[ToolSpec, ...]:
             name="get_budget_variance",
             version="1.0.0",
             description=(
-                "Exact actual-versus-budget variance lines with favourability, "
-                "percentage (or an explicit missing reason) and lineage."
+                "Actual-versus-budget variance for every P&L line or one LEAF account code "
+                "(for example REV-SUB). Do not pass an aggregate metric name here: use "
+                "get_financial_metric for revenue, cogs, gross_profit, opex or "
+                "operating_result totals. Returns exact variance, percentage (or an explicit "
+                "reason) and favourability."
             ),
             input_schema={
                 "type": "object",
@@ -286,8 +338,11 @@ def build_specs() -> tuple[ToolSpec, ...]:
             name="compare_periods",
             version="1.0.0",
             description=(
-                "Compare one metric across two explicit periods and a documented "
-                "basis. Incompatible currencies, mappings or metrics are refused."
+                "Compare one LEAF account code's ACTUAL across two distinct periods "
+                "(prior_vs_actual or actual_vs_actual). It does not support a budget "
+                "comparison; for actual-versus-budget use get_financial_metric (aggregate) "
+                "or get_budget_variance (leaf account). Incompatible currencies, mappings or "
+                "metrics are refused."
             ),
             input_schema={
                 "type": "object",
@@ -302,7 +357,7 @@ def build_specs() -> tuple[ToolSpec, ...]:
                     "prior_period": _PERIOD,
                     "basis": {
                         "type": "string",
-                        "enum": ["budget_vs_actual", "prior_vs_actual", "actual_vs_actual"],
+                        "enum": ["prior_vs_actual", "actual_vs_actual"],
                         "maxLength": 30,
                     },
                 },
@@ -374,7 +429,9 @@ def build_specs() -> tuple[ToolSpec, ...]:
                         "type": "string",
                         "enum": [
                             "revenue",
+                            "cogs",
                             "gross_profit",
+                            "opex",
                             "operating_result",
                             "gross_margin",
                             "operating_margin",

@@ -43,7 +43,7 @@ a browser request can supply or change a URL; redirects are refused.
 Only what the bounded tool loop produces:
 
 - the user's financial question text (max 4,000 characters);
-- the system prompt and the eight tool schemas;
+- the system prompt and the bounded tool schemas (ten read-only tools);
 - tool observations returned by the kernel: P&L lines, variance rows,
   contribution rankings, decompositions, data-quality summaries and source
   row identifiers/amounts/dimensions for the selected snapshot;
@@ -87,7 +87,10 @@ workspace database, report files, or any credential-shaped value.
 
 A correct live answer must repeat these values with the same identity; a
 statement that the operating result is "profitable" is wrong even though its
-variance is favourable.
+variance is favourable. Total revenue is now a verifiable monthly aggregate
+(`aggregate:pnl:month:revenue:2026-11:actual_vs_budget`) with distinct
+`:actual`, `:comparison`, `:variance` and `:variance_pct` cells, so it must not
+be presented as a single leaf account.
 
 ## 7. Deliberately misleading claims
 

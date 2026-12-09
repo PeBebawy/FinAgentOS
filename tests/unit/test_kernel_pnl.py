@@ -26,6 +26,8 @@ from finagentos.kernel import (
     MissingReason,
     articulation_residual,
     build_snapshot,
+    cost_of_goods_total,
+    operating_expenses_total,
     pnl_lines,
     revenue_total,
     state_digest,
@@ -439,3 +441,30 @@ def test_revenue_total_is_unavailable_when_a_revenue_leaf_is_missing() -> None:
     stmt = pnl_lines(snap, PERIOD)
     # REV-002 has no actual rows: the total is missing, never zero.
     assert revenue_total(snap, stmt, "actual") is None
+
+
+def test_cost_and_opex_totals_are_exact_leaf_sums() -> None:
+    actual, budget = complete(
+        {"REV-001": 100000, "REV-002": 50000, "COGS-001": 30000, "OPEX-001": 40000},
+        {"REV-001": 90000, "REV-002": 40000, "COGS-001": 25000, "OPEX-001": 45000},
+    )
+    snap = snapshot(actual, budget)
+    stmt = pnl_lines(snap, PERIOD)
+    cogs_actual = cost_of_goods_total(snap, stmt, "actual")
+    cogs_budget = cost_of_goods_total(snap, stmt, "budget")
+    opex_actual = operating_expenses_total(snap, stmt, "actual")
+    opex_budget = operating_expenses_total(snap, stmt, "budget")
+    assert cogs_actual is not None and cogs_actual.amount == Decimal("300.00")
+    assert cogs_budget is not None and cogs_budget.amount == Decimal("250.00")
+    assert opex_actual is not None and opex_actual.amount == Decimal("400.00")
+    assert opex_budget is not None and opex_budget.amount == Decimal("450.00")
+
+
+def test_cost_total_is_unavailable_when_the_leaf_is_missing() -> None:
+    actual, budget = complete(
+        {"REV-001": 100000, "REV-002": 50000, "OPEX-001": 40000},
+        {"REV-001": 90000, "REV-002": 40000, "COGS-001": 25000, "OPEX-001": 45000},
+    )
+    snap = snapshot(actual, budget)
+    stmt = pnl_lines(snap, PERIOD)
+    assert cost_of_goods_total(snap, stmt, "actual") is None

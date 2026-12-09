@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
 
+from finagentos.agent.coverage import CoverageReport
 from finagentos.agent.errors import StopReason
 from finagentos.agent.types import ToolResult
 from finagentos.domain.canonical import canonical_decimal
@@ -136,6 +137,7 @@ class SafeResponse:
     kernel_observations: tuple[str, ...]
     data_quality_limitations: tuple[str, ...]
     verification: VerificationResult | None
+    coverage: CoverageReport | None = None
 
     @property
     def verified_count(self) -> int:
@@ -144,15 +146,53 @@ class SafeResponse:
 
     @property
     def financially_answered(self) -> bool:
-        """Return whether the financial question was actually answered.
+        """Return whether at least one financial fact was verified.
 
         Technical completion is not financial success: a run that ends
         ``completed`` without one independently verified financial claim has
         not answered a financial question.  A legitimate refusal or
         clarification can still be technically complete and is reported as
         such, but never as a successful financial answer.
+
+        This flag is kept for API compatibility.  Use
+        :attr:`financially_complete` when the question's required metric set
+        must be covered, not merely one fact.
         """
         return self.status is StopReason.COMPLETED and bool(self.verified_facts)
+
+    @property
+    def financially_complete(self) -> bool:
+        """Return whether every recognised requested fact was verified.
+
+        ``False`` when the task type was not recognised: an undetermined
+        question is never reported as complete.
+        """
+        return (
+            self.status is StopReason.COMPLETED
+            and self.coverage is not None
+            and self.coverage.complete
+        )
+
+    @property
+    def answer_status(self) -> str:
+        """Return the conservative financial-completion classification."""
+        if self.status is StopReason.BUDGET_EXHAUSTED:
+            return "resource_exhausted"
+        if self.status is StopReason.CANCELLED:
+            return "cancelled"
+        if self.status is not StopReason.COMPLETED:
+            return "not_answered"
+        if self.coverage is not None and self.coverage.complete:
+            return "complete_verified"
+        if self.verified_facts:
+            return (
+                "partial_verified"
+                if self.coverage is not None and self.coverage.determined
+                else "verified_unscoped"
+            )
+        if self.kernel_observations:
+            return "evidence_retrieved"
+        return "no_verified_claims"
 
     def to_json(self) -> dict[str, object]:
         """Return the response as a canonical JSON object."""
@@ -160,6 +200,8 @@ class SafeResponse:
             "request_id": self.request_id,
             "status": self.status.value,
             "financially_answered": self.financially_answered,
+            "financially_complete": self.financially_complete,
+            "answer_status": self.answer_status,
             "summary": self.summary,
             "verified_facts": [fact.to_json() for fact in self.verified_facts],
             "unsupported_claims": [view.to_json() for view in self.unsupported_claims],
@@ -187,6 +229,7 @@ class SafeResponse:
                     "verified_count": self.verification.verified_count,
                 }
             ),
+            "coverage": None if self.coverage is None else self.coverage.to_json(),
         }
 
 
@@ -199,6 +242,7 @@ def build_safe_response(
     rejected: tuple[ClaimView, ...],
     tool_results: tuple[ToolResult, ...],
     answer_text: str,
+    coverage: CoverageReport | None = None,
 ) -> SafeResponse:
     """Assemble the final answer from verified verdicts and tool output.
 
@@ -254,7 +298,7 @@ def build_safe_response(
             "no financial claim was independently verified, so the financial "
             "question is not answered by this response"
         )
-    summary = _summary(status, facts, unsupported, unverifiable, verification)
+    summary = _summary(status, facts, unsupported, unverifiable, verification, coverage)
     if answer_text:
         # The model's connective text is never a verified fact. It is kept as
         # an interpretation only when it adds no numeric assertion; a numeric
@@ -281,6 +325,7 @@ def build_safe_response(
         kernel_observations=observations,
         data_quality_limitations=tuple(limitations),
         verification=verification,
+        coverage=coverage,
     )
 
 
@@ -374,6 +419,41 @@ def _account_names(tool_results: tuple[ToolResult, ...]) -> dict[str, str]:
 def _metric_parts(metric_identity: str, account_name: str | None) -> tuple[str, str]:
     """Return a human metric label and the measured quantity for an identity."""
     parts = metric_identity.split(":")
+    if parts[0] == "aggregate" and len(parts) >= 5:
+        # aggregate:pnl:<window>:<metric>:<token>:<labels>[:<role>]
+        # aggregate:margin:<window>:<kind>:<token>:<labels>[:<role>]
+        family = parts[1]
+        name = parts[3]
+        role = (
+            parts[-1]
+            if parts[-1]
+            in {
+                "actual",
+                "comparison",
+                "variance",
+                "variance_pct",
+                "difference",
+            }
+            else ""
+        )
+        if family == "pnl":
+            label = {
+                "revenue": "Total revenue",
+                "cogs": "Cost of goods sold",
+                "gross_profit": "Gross profit",
+                "opex": "Operating expenses",
+                "operating_result": "Operating result",
+            }.get(name, _humanise(name))
+            measure = {
+                "actual": "actual",
+                "comparison": "budget",
+                "variance": "absolute variance",
+                "variance_pct": "relative variance",
+            }.get(role, "")
+            return label, measure
+        if family == "margin":
+            label = _humanise(name).capitalize()
+            return label, {"difference": "difference"}.get(role, "")
     if parts[0] == "pnl" and len(parts) >= 3:
         if parts[1] == "leaf":
             return account_name or parts[2], "budget variance"
@@ -429,7 +509,11 @@ def _format_value(
     value: Decimal, kind: UnitKind, metric_identity: str = "", currency: str = ""
 ) -> str:
     """Format a verified value for presentation only (rounded at the boundary)."""
-    if kind is UnitKind.PERCENT or metric_identity.startswith("margin:"):
+    if (
+        kind is UnitKind.PERCENT
+        or metric_identity.startswith("margin:")
+        or metric_identity.startswith("aggregate:margin:")
+    ):
         with decimal.localcontext(_PRESENTATION):
             presented = value * Decimal(100)
             return f"{presented.quantize(Decimal('0.01'))}%"
@@ -472,6 +556,28 @@ def _summarise_tool(result: ToolResult) -> str:
     """Render one authoritative tool result as a bounded human-readable line."""
     payload = result.payload
     name = result.name
+    if name == "get_financial_metric":
+        if payload.get("duplicate_of_call_id"):
+            return "get_financial_metric: identical request; earlier result reused"
+        label = _str(payload.get("label")) or _str(payload.get("metric"))
+        period = _str(payload.get("period"))
+        currency = _str(payload.get("currency"))
+        actual = _money_value(payload.get("actual"), currency)
+        budget = _money_value(payload.get("budget"), currency)
+        variance = _money_value(payload.get("variance"), currency)
+        if payload.get("kind") == "ratio":
+            actual = _percent_value(payload.get("actual"))
+            budget = _percent_value(payload.get("budget"))
+            variance = _percent_value(payload.get("difference"))
+        direction = _str(payload.get("favourability"))
+        parts = [f"{label} {period}: actual {actual or 'unavailable'}"]
+        if budget:
+            parts.append(f"budget {budget}")
+        if variance:
+            parts.append(f"variance {variance}")
+        if direction:
+            parts.append(direction)
+        return "; ".join(parts)
     if name == "get_pnl":
         period = _str(payload.get("period"))
         items = _dicts(payload.get("items"))
@@ -608,6 +714,17 @@ def _str(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _percent_value(value: object) -> str:
+    """Format a canonical ratio as a display percentage."""
+    if not isinstance(value, str) or not value:
+        return ""
+    try:
+        amount = Decimal(value)
+    except decimal.InvalidOperation:
+        return ""
+    return _format_value(amount, UnitKind.RATIO, "margin:")
+
+
 def _money_value(value: object, currency: str) -> str:
     """Format a canonical decimal string with its currency, or empty."""
     if not isinstance(value, str) or not value:
@@ -676,6 +793,7 @@ def _summary(
     unsupported: list[ClaimView],
     unverifiable: list[ClaimView],
     verification: VerificationResult | None,
+    coverage: CoverageReport | None,
 ) -> str:
     """Return a trust-labelled summary that asserts no unverified number."""
     if verification is None:
@@ -687,8 +805,15 @@ def _summary(
             "proposed, so no claim-level verification was performed; the authoritative "
             "kernel observations are reported without a verified claim."
         )
-    return (
+    text = (
         f"The run ended {status.value}. {len(facts)} of {total} machine-checkable "
         f"claim{'s' if total != 1 else ''} {'were' if total != 1 else 'was'} independently "
         f"verified; {len(unsupported)} unsupported and {len(unverifiable)} unverifiable."
     )
+    if coverage is not None and coverage.determined and status is StopReason.COMPLETED:
+        if coverage.complete:
+            text += " Coverage of the recognised requested metrics is complete and verified."
+        else:
+            missing = ", ".join(coverage.missing)
+            text += f" Coverage is partial; missing verified facts: {missing}."
+    return text

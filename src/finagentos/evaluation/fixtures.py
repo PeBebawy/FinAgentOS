@@ -231,6 +231,16 @@ class FixtureProvider:
         """Return schema-valid arguments for one fixture tool call."""
         period = self.scenario.period
         fact = self.scenario.expected_facts[0] if self.scenario.expected_facts else None
+        if name == "get_financial_metric":
+            if fact is None:
+                raise ValueError("metric fixture needs an expected fact to select a metric")
+            parts = fact.metric_identity.split(":")
+            return {"metric": parts[3], "period": period}
+        if name == "get_window_summary":
+            if fact is None:
+                raise ValueError("window fixture needs an expected fact to select a window")
+            parts = fact.metric_identity.split(":")
+            return {"metric": parts[3], "window": parts[2]}
         if name in {"get_pnl", "get_budget_variance", "get_data_quality"}:
             return {"period": period}
         if name == "get_cost_drivers":

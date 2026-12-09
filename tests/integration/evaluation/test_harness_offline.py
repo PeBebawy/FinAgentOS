@@ -128,7 +128,7 @@ def test_a_partial_answer_cannot_score_full_coverage(
         snapshot_id=snapshot_id,
         provider_factory=fixture_factory("partial"),
         mode="offline-fixture",
-        scenario_ids=["Q02"],
+        scenario_ids=["Q05"],
     )
     score = run.scores[0]
     assert score.required_coverage is not None

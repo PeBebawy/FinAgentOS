@@ -29,7 +29,7 @@ src/finagentos/agent/
   budget.py       the single budget governor
   context.py      the read-only FinancialContext protocol
   registry.py     ToolSpec, strict argument validation, bounded output, dispatch
-  tools.py        the eight documented tools
+  tools.py        the documented read-only financial tools
   runtime.py      the bounded tool-calling loop
   response.py     safe final answer (verified facts vs. non-facts)
   audit.py        secret-free run audit record
@@ -74,19 +74,21 @@ tuple of known specifications.
 
 ## 4. Registry and tool schemas
 
-Registry manifest version `1.0.0`; each tool has an explicit schema version
+Registry manifest version `1.2.0`; each tool has an explicit schema version
 `1.0.0`, a purpose, an input schema, an output-schema identifier, a bounded
 payload size and `read_only: true`. The manifest never contains the handler.
 
 | Tool | Arguments | Returns |
 |---|---|---|
+| `get_financial_metric` | `metric`, `period?` | one compact authenticated monthly aggregate: actual, budget, variance, percentage (or reason), favourability, unit, metric identity and the exact claim cells |
 | `get_pnl` | `period?`, `section?` | P&L lines with actual/budget, unavailable reason, formula and evidence ids |
-| `get_budget_variance` | `period?`, `account?`, `min_abs?` | exact variance, percentage (or `null` + `zero_budget`), favourability, basis and lineage |
+| `get_budget_variance` | `period?`, `account?`, `min_abs?` | exact leaf-account variance, percentage (or `null` + `zero_budget`), favourability, basis and lineage |
 | `get_cost_drivers` | `period?`, `account?`, `threshold?`, `top_n?` | ranked signed contributions, materiality threshold, reconciled other row, total variance, residual |
 | `get_variance_decomposition` | `period?`, `account` | rate, volume, unexplained, rounding residual, driver assumption ids |
-| `compare_periods` | `metric`, `period`, `prior_period`, `basis` | both exact actual values and their kernel-computed difference; incompatible bases are refused |
+| `compare_periods` | `metric`, `period`, `prior_period`, `basis` | both exact actual values and their kernel-computed difference; a budget basis is refused |
 | `get_data_quality` | `period?` | accepted/warning/blocked counts, reason counts, unavailable values with reasons, limitations |
 | `get_source_evidence` | exactly one of `cell_key`, `contribution_id` | bounded lineage and source rows (row id, account, period, batch, exact amount, source digest, dimensions) |
+| `get_window_summary` | `metric`, `window` | one authenticated YTD/QTD/rolling aggregate |
 | `verify_claim` | `claim` | the independent verdict for that one typed claim |
 
 Validation refuses unknown tools, unknown keys, missing required keys, wrong
@@ -212,6 +214,38 @@ The final response separates:
 
 If no claim is verified the answer is still useful: the tool observations and
 limitations remain, and `verified_count` is zero.
+
+### Financial-answer coverage
+
+A verified fact is not automatically a complete answer. The runtime derives a
+small set of recognised aggregate requirements from the question (`revenue`,
+`cogs`, `gross_profit`, `opex`, `operating_result`, `gross_margin`,
+`operating_margin`, plus whether a budget comparison and percentage are asked
+for). Questions naming a leaf account, a driver, a period comparison or an
+open-ended investigation produce no requirement and are reported as
+`undetermined` rather than guessed.
+
+Coverage is evaluated only from independently verified claims:
+`complete`, `partial` (with the missing roles listed) or `undetermined`. The
+response exposes `financially_answered` (at least one verified fact, kept for
+compatibility), `financially_complete` (every recognised requirement verified)
+and `answer_status` (`complete_verified`, `partial_verified`,
+`verified_unscoped`, `evidence_retrieved`, `no_verified_claims`,
+`resource_exhausted`, `cancelled`, `not_answered`). An exhausted run is never
+reported as successful.
+
+### Finalization and context efficiency
+
+The runtime reserves room for a tool-free final answer before dispatching more
+investigation. If the next call would consume that reserve, it either
+finalizes from the observations already retrieved or stops as
+`budget_exhausted` with the exhausted dimension recorded in metadata and audit.
+When `get_financial_metric` observations already cover the recognised
+requirements, tools are withdrawn and the next call must emit the structured
+answer. An identical tool request is executed once; a repeat receives a compact
+reference (`duplicate_of_call_id`, `result_sha256`) to the earlier authoritative
+tool message instead of a second full payload. The provider protocol is
+preserved: every original tool call still receives a tool message.
 
 ## 8. Audit and persistence
 

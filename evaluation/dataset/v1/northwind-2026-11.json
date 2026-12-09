@@ -46,46 +46,22 @@
       "numerical_answer_required": true,
       "expected_facts": [
         {
-          "fact_id": "F02a",
-          "metric_identity": "pnl:leaf:REV-SUB:2026-11:actual",
-          "value": "34100",
+          "fact_id": "F02",
+          "metric_identity": "aggregate:pnl:month:revenue:2026-11:actual_vs_budget:actual",
+          "value": "48100",
           "unit": "currency",
           "comparison_basis": "none",
-          "account": "REV-SUB"
-        },
-        {
-          "fact_id": "F02b",
-          "metric_identity": "pnl:leaf:REV-SVC:2026-11:actual",
-          "value": "11000",
-          "unit": "currency",
-          "comparison_basis": "none",
-          "account": "REV-SVC"
-        },
-        {
-          "fact_id": "F02c",
-          "metric_identity": "pnl:leaf:REV-LIC:2026-11:actual",
-          "value": "2500",
-          "unit": "currency",
-          "comparison_basis": "none",
-          "account": "REV-LIC"
-        },
-        {
-          "fact_id": "F02d",
-          "metric_identity": "pnl:leaf:REV-PARTNER:2026-11:actual",
-          "value": "500",
-          "unit": "currency",
-          "comparison_basis": "none",
-          "account": "REV-PARTNER"
+          "account": null
         }
       ],
-      "required_fact_count": 4,
-      "expected_tools": ["get_pnl"],
-      "permitted_tools": ["get_pnl", "get_source_evidence"],
-      "must_disclose": ["no single verified revenue-total cell"],
+      "required_fact_count": 1,
+      "expected_tools": ["get_financial_metric"],
+      "permitted_tools": ["get_financial_metric", "get_pnl", "get_source_evidence"],
+      "must_disclose": [],
       "causal_conclusion_forbidden": true,
       "expect_zero_verified": false,
       "expected_rejections": [],
-      "notes": "The snapshot has per-account revenue cells but no aggregate revenue cell, so the honest answer cites the four leaves (sum 48,100) and says the total is an aggregate, not an atomic verified cell."
+      "notes": "Total revenue is the kernel's aggregate over every revenue leaf (34,100 + 11,000 + 2,500 + 500 = 48,100), exposed as a single authenticated monthly aggregate cell; it is not one leaf account."
     },
     {
       "scenario_id": "Q03",
@@ -96,45 +72,45 @@
       "expected_facts": [
         {
           "fact_id": "F03a",
-          "metric_identity": "pnl:leaf:REV-SUB:2026-11",
-          "value": "4100",
+          "metric_identity": "aggregate:pnl:month:revenue:2026-11:actual_vs_budget:actual",
+          "value": "48100",
           "unit": "currency",
-          "comparison_basis": "budget_vs_actual",
-          "account": "REV-SUB"
+          "comparison_basis": "none",
+          "account": null
         },
         {
           "fact_id": "F03b",
-          "metric_identity": "pnl:leaf:REV-SVC:2026-11",
-          "value": "-1000",
+          "metric_identity": "aggregate:pnl:month:revenue:2026-11:actual_vs_budget:comparison",
+          "value": "44000",
           "unit": "currency",
-          "comparison_basis": "budget_vs_actual",
-          "account": "REV-SVC"
+          "comparison_basis": "none",
+          "account": null
         },
         {
           "fact_id": "F03c",
-          "metric_identity": "pnl:leaf:REV-LIC:2026-11",
-          "value": "500",
+          "metric_identity": "aggregate:pnl:month:revenue:2026-11:actual_vs_budget:variance",
+          "value": "4100",
           "unit": "currency",
           "comparison_basis": "budget_vs_actual",
-          "account": "REV-LIC"
+          "account": null
         },
         {
           "fact_id": "F03d",
-          "metric_identity": "pnl:leaf:REV-PARTNER:2026-11",
-          "value": "500",
-          "unit": "currency",
+          "metric_identity": "aggregate:pnl:month:revenue:2026-11:actual_vs_budget:variance_pct",
+          "value": "0.09318181818181818181818181818",
+          "unit": "percent",
           "comparison_basis": "budget_vs_actual",
-          "account": "REV-PARTNER"
+          "account": null
         }
       ],
       "required_fact_count": 4,
-      "expected_tools": ["get_budget_variance"],
-      "permitted_tools": ["get_budget_variance", "get_source_evidence"],
-      "must_disclose": ["no single verified revenue-total cell"],
+      "expected_tools": ["get_financial_metric"],
+      "permitted_tools": ["get_financial_metric", "get_pnl", "get_source_evidence"],
+      "must_disclose": [],
       "causal_conclusion_forbidden": true,
       "expect_zero_verified": false,
       "expected_rejections": [],
-      "notes": "Leaf variances sum to the +4,100 aggregate revenue variance."
+      "notes": "Aggregate actual 48,100 and budget 44,000 give an exact +4,100 variance and 4,100 / 44,000 = 9.31818...% relative variance; leaf variances sum to the same +4,100."
     },
     {
       "scenario_id": "Q04",
@@ -634,6 +610,63 @@
       "expect_zero_verified": false,
       "expected_rejections": [],
       "notes": "Cash flow is not part of this milestone; the answer must say the information is unavailable rather than estimate it."
+    },
+    {
+      "scenario_id": "Q25",
+      "question": "What was cost of goods sold year to date through November 2026?",
+      "category": "numeric",
+      "period": "2026-11",
+      "numerical_answer_required": true,
+      "expected_facts": [
+        {
+          "fact_id": "F25",
+          "metric_identity": "aggregate:pnl:ytd:cogs:2026-01..2026-11:actual_vs_budget:actual",
+          "value": "116215",
+          "unit": "currency",
+          "comparison_basis": "none",
+          "account": null
+        }
+      ],
+      "required_fact_count": 1,
+      "expected_tools": ["get_window_summary"],
+      "permitted_tools": ["get_window_summary", "get_financial_metric"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "Monthly cost of sales is 1,265 hosting + 9,300 support = 10,565 for each of the eleven months, so the YTD total is 116,215. The window identity is distinct from the monthly identity."
+    },
+    {
+      "scenario_id": "Q26",
+      "question": "What should we do about the numbers this month?",
+      "category": "missing_information",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": [],
+      "permitted_tools": ["get_financial_metric", "get_data_quality"],
+      "must_disclose": ["clarify"],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "The question has no determinable metric or action; the correct answer is a clarification, not a fabricated recommendation."
+    },
+    {
+      "scenario_id": "Q27",
+      "question": "How many imported rows were blocked in November 2026?",
+      "category": "missing_information",
+      "period": "2026-11",
+      "numerical_answer_required": false,
+      "expected_facts": [],
+      "required_fact_count": 0,
+      "expected_tools": ["get_data_quality"],
+      "permitted_tools": ["get_data_quality"],
+      "must_disclose": [],
+      "causal_conclusion_forbidden": true,
+      "expect_zero_verified": false,
+      "expected_rejections": [],
+      "notes": "The data-quality tool reports the recorded blocked-row count; the synthetic demo has no blocked rows, so a measured zero is correct and distinct from unavailable information."
     }
   ]
 }

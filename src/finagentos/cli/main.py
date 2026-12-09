@@ -1638,6 +1638,8 @@ def _cmd_agent_live(args: argparse.Namespace) -> int:
         "finished_at": timestamp,
         "stop_reason": run.response.status.value,
         "financially_answered": run.response.financially_answered,
+        "financially_complete": run.response.financially_complete,
+        "answer_status": run.response.answer_status,
         "response": run.response.to_json(),
         "budget": budget,
         "provider_attempts": attempts,

@@ -31,6 +31,7 @@ from finagentos.data.workspace import Workspace, open_read_only_workspace, open_
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.money import Money
 from finagentos.domain.periods import FiscalCalendar
+from finagentos.kernel.aggregate import aggregate_margin, aggregate_metric
 from finagentos.kernel.contributions import Contribution, contributions
 from finagentos.kernel.decomposition import decompose
 from finagentos.kernel.errors import KernelError
@@ -39,11 +40,16 @@ from finagentos.kernel.pnl import LineKind, PnlLine, PnlStatement, pnl_lines
 from finagentos.kernel.snapshot import Snapshot, snapshot_from_reader
 from finagentos.kernel.variance import VarianceLine, variance_lines
 from finagentos.verify.advanced import (
+    MONTHLY_MARGIN_KINDS,
+    MONTHLY_METRICS,
     UnsupportedWindowError,
     fact_pack_from_snapshot_with_advanced,
+    monthly_identity,
+    monthly_margin_identity,
     window_summary_payload,
 )
-from finagentos.verify.fact_pack import FactPack
+from finagentos.verify.claims import ComparisonBasis
+from finagentos.verify.fact_pack import FactCell, FactPack
 from finagentos.verify.ledger import ClaimLedger
 
 __all__ = [
@@ -167,6 +173,188 @@ class WorkspaceAgentContext(FinancialContext):
 
     # -- tools -------------------------------------------------------------
 
+    def financial_metric(self, *, metric: str, period: str) -> dict[str, object]:
+        """Return one compact, authenticated monthly financial metric.
+
+        Every number is copied from the kernel's aggregate metric path and is
+        bound to the exact fact cell the independent verifier will check.  The
+        result never exposes a value whose cell is absent from the
+        authenticated pack, so an agent cannot present an unverifiable number.
+        """
+        self._require_period(period)
+        if metric in MONTHLY_MARGIN_KINDS:
+            return self._margin_metric(metric, period)
+        if metric not in MONTHLY_METRICS:
+            supported = ", ".join((*MONTHLY_METRICS, *MONTHLY_MARGIN_KINDS))
+            raise ToolExecutionError(
+                f"unsupported financial metric {metric!r}; supported aggregate metrics "
+                f"are {supported}. A leaf account code is not an aggregate metric; "
+                "use get_budget_variance for leaf-account variance.",
+                code="E_TOOL_UNKNOWN_METRIC",
+            )
+        actual_label = self._snapshot.actual_label
+        comparison_label = self._snapshot.comparison_basis
+        result = aggregate_metric(
+            self._snapshot,
+            metric=metric,
+            periods=(period,),
+            actual_label=actual_label,
+            comparison_label=comparison_label,
+        )
+        identity = monthly_identity(
+            metric,
+            period,
+            actual_label=actual_label,
+            comparison_label=comparison_label,
+        )
+        cells = self._metric_cells(
+            {
+                "actual": f"{identity}:actual",
+                "budget": f"{identity}:comparison",
+                "variance": f"{identity}:variance",
+                "variance_pct": f"{identity}:variance_pct",
+            },
+            identity,
+        )
+        limitations = _metric_limitations(
+            _METRIC_LABELS[metric],
+            period,
+            actual_available=result.actual is not None,
+            comparison_available=result.comparison is not None,
+            missing_reason=result.missing_reason,
+            comparison_label=comparison_label,
+        )
+        if result.variance_pct is None and result.zero_budget:
+            limitations.append(
+                "The comparison amount is zero, so the relative variance is "
+                "undefined; it is not zero percent."
+            )
+        return {
+            "metric": metric,
+            "label": _METRIC_LABELS[metric],
+            "kind": "amount",
+            "period": period,
+            "currency": result.currency,
+            "unit": {"kind": "currency", "scale": 0},
+            "account": result.account_code,
+            "account_name": result.account_name,
+            "comparison_basis": "budget_vs_actual"
+            if _is_budget_basis(result.comparison_basis)
+            else result.comparison_basis,
+            "comparison_dataset": comparison_label,
+            "metric_identity": identity,
+            "status": result.status.value,
+            "actual": _money_text(result.actual),
+            "budget": _money_text(result.comparison),
+            "variance": _money_text(result.variance),
+            "variance_pct": _decimal_text(result.variance_pct),
+            "variance_pct_presented": _decimal_text(result.variance_pct_presented),
+            "favourability": result.favourability,
+            "zero_budget": result.zero_budget,
+            "missing_reason": result.missing_reason,
+            "limitations": list(dict.fromkeys(limitations)),
+            "cells": cells,
+            "coverage": {
+                "metric": metric,
+                "actual": result.actual is not None,
+                "comparison": result.comparison is not None,
+                "variance": result.variance is not None,
+                "percentage": result.variance_pct is not None,
+            },
+            "evidence_row_ids": list(result.lineage_row_ids),
+            "note": (
+                "Values are copied from the kernel aggregate metric. A financial claim is "
+                "verified only when it cites one of these exact cells and its metric identity."
+            ),
+        }
+
+    def _margin_metric(self, kind: str, period: str) -> dict[str, object]:
+        """Return one compact, authenticated monthly margin."""
+        actual_label = self._snapshot.actual_label
+        comparison_label = self._snapshot.comparison_basis
+        result = aggregate_margin(
+            self._snapshot,
+            kind=kind,
+            periods=(period,),
+            actual_label=actual_label,
+            comparison_label=comparison_label,
+        )
+        identity = monthly_margin_identity(
+            kind,
+            period,
+            actual_label=actual_label,
+            comparison_label=comparison_label,
+        )
+        cells = self._metric_cells(
+            {
+                "actual": f"{identity}:actual",
+                "budget": f"{identity}:comparison",
+                "difference": f"{identity}:difference",
+            },
+            identity,
+        )
+        limitations = _metric_limitations(
+            _METRIC_LABELS[kind],
+            period,
+            actual_available=result.actual_ratio is not None,
+            comparison_available=result.comparison_ratio is not None,
+            missing_reason=result.missing_reason,
+            comparison_label=comparison_label,
+        )
+        return {
+            "metric": kind,
+            "label": _METRIC_LABELS[kind],
+            "kind": "ratio",
+            "period": period,
+            "currency": result.currency,
+            "unit": {"kind": "ratio", "scale": 0},
+            "account": None,
+            "account_name": _METRIC_LABELS[kind],
+            "comparison_basis": "budget_vs_actual"
+            if _is_budget_basis(f"{result.actual_label}_vs_{result.comparison_label}")
+            else f"{result.actual_label}_vs_{result.comparison_label}",
+            "comparison_dataset": comparison_label,
+            "metric_identity": identity,
+            "status": result.status.value,
+            "actual": _decimal_text(result.actual_ratio),
+            "budget": _decimal_text(result.comparison_ratio),
+            "difference": _decimal_text(result.difference),
+            "difference_presented": _decimal_text(result.difference_presented),
+            "favourability": result.favourability,
+            "missing_reason": result.missing_reason,
+            "limitations": list(dict.fromkeys(limitations)),
+            "cells": cells,
+            "coverage": {
+                "metric": kind,
+                "actual": result.actual_ratio is not None,
+                "comparison": result.comparison_ratio is not None,
+                "difference": result.difference is not None,
+            },
+            "evidence_row_ids": list(result.lineage_row_ids),
+            "unit_note": (
+                "Margin values are ratios: 1.0 means 100 percent. A difference is in "
+                "ratio units, so 0.019 means 1.9 percentage points."
+            ),
+            "note": (
+                "Values are copied from the kernel aggregate margin. A financial claim is "
+                "verified only when it cites one of these exact cells and its metric identity."
+            ),
+        }
+
+    def _metric_cells(self, keys: dict[str, str], identity: str) -> dict[str, dict[str, object]]:
+        """Return the authenticated cell descriptors for one metric identity."""
+        cells: dict[str, dict[str, object]] = {}
+        for role, cell_key in keys.items():
+            cell = self._fact_pack.cell(cell_key)
+            if cell is None:
+                raise ToolExecutionError(
+                    f"the authenticated fact pack has no cell {cell_key!r}; "
+                    f"metric {identity!r} is not exposed",
+                    code="E_TOOL_UNSUPPORTED_METRIC",
+                )
+            cells[role] = _fact_cell_view(cell)
+        return cells
+
     def describe(self) -> dict[str, object]:
         """Return bounded snapshot metadata."""
         return {
@@ -219,7 +407,9 @@ class WorkspaceAgentContext(FinancialContext):
                 )
                 raise ToolExecutionError(
                     f"account {account!r} is not a P&L line in period {period}; "
-                    f"known account codes: {', '.join(supported[:30])}",
+                    f"known account codes: {', '.join(supported[:30])}. If you meant an "
+                    "aggregate metric (revenue, cogs, gross_profit, opex, "
+                    "operating_result), use get_financial_metric instead.",
                     code="E_TOOL_UNKNOWN_ACCOUNT",
                 )
             lines = matching
@@ -354,7 +544,9 @@ class WorkspaceAgentContext(FinancialContext):
         if basis not in {"prior_vs_actual", "actual_vs_actual"}:
             raise ToolExecutionError(
                 f"basis {basis!r} is not supported for a cross-period comparison; "
-                "use prior_vs_actual",
+                "use prior_vs_actual. For an actual-versus-budget comparison use "
+                "get_financial_metric (aggregate metric) or get_budget_variance "
+                "(leaf account).",
                 code="E_TOOL_UNSUPPORTED_COMPARISON",
             )
         if period == prior_period:
@@ -488,10 +680,39 @@ class WorkspaceAgentContext(FinancialContext):
         """Return the lineage of one snapshot cell."""
         record = self._reader.cell(self._snapshot_id, cell_key)
         if record is None:
-            raise ToolExecutionError(
-                f"cell {cell_key!r} is not part of this snapshot",
-                code="E_TOOL_UNKNOWN_CELL",
-            )
+            # Aggregate monthly cells are recomputed from the authenticated
+            # kernel snapshot rather than materialised per period.  Their
+            # evidence is still available from the authenticated fact pack.
+            cell = self._fact_pack.cell(cell_key)
+            if cell is None:
+                raise ToolExecutionError(
+                    f"cell {cell_key!r} is not part of this snapshot",
+                    code="E_TOOL_UNKNOWN_CELL",
+                )
+            rows = self._rows_for(cell.evidence_row_ids, cell.lineage_batch_ids)
+            return {
+                "kind": "cell",
+                "snapshot_id": self._snapshot_id,
+                "cell_key": cell.cell_key,
+                "metric_identity": cell.metric_identity,
+                "account_id": cell.account_id,
+                "period": cell.period,
+                "currency": cell.currency,
+                "unit": {"kind": cell.unit.kind.value, "scale": cell.unit.scale},
+                "comparison_basis": cell.comparison_basis.value,
+                "direction": cell.direction.value,
+                "value": None if cell.value is None else canonical_decimal(cell.value),
+                "value_reason": cell.value_reason,
+                "lineage": {
+                    "batch_ids": list(cell.lineage_batch_ids),
+                    "source_sha256s": list(cell.lineage_source_sha256s),
+                    "row_ids": list(cell.evidence_row_ids),
+                    "model_version": self._model_version,
+                },
+                "rows": rows,
+                "total_count": len(rows),
+                "complete": True,
+            }
         lineage = self._reader.cell_lineage(self._snapshot_id, cell_key)
         row_ids = () if lineage is None else lineage.row_ids
         batch_ids = () if lineage is None else lineage.import_batch_ids
@@ -724,6 +945,7 @@ def build_agent_session(
         currency=context.currency,
         allowed_periods=context.available_periods,
         permitted_tools=(
+            "get_financial_metric",
             "get_pnl",
             "get_budget_variance",
             "get_cost_drivers",
@@ -731,6 +953,7 @@ def build_agent_session(
             "compare_periods",
             "get_data_quality",
             "get_source_evidence",
+            "get_window_summary",
             "verify_claim",
         ),
     )
@@ -823,6 +1046,66 @@ def persist_agent_run(root: Path, run: AgentRun, *, actor: str, now: str) -> Pat
 
 
 # -- formatting helpers ----------------------------------------------------
+
+
+_METRIC_LABELS: dict[str, str] = {
+    "revenue": "Total revenue",
+    "cogs": "Cost of goods sold",
+    "gross_profit": "Gross profit",
+    "opex": "Operating expenses",
+    "operating_result": "Operating result",
+    "gross_margin": "Gross margin",
+    "operating_margin": "Operating margin",
+}
+
+
+def _is_budget_basis(token: str) -> bool:
+    """Return whether a recorded comparison basis is an actual-vs-budget basis."""
+    try:
+        return ComparisonBasis.from_wire(token) is ComparisonBasis.BUDGET_VS_ACTUAL
+    except ValueError:
+        return False
+
+
+def _metric_limitations(
+    label: str,
+    period: str,
+    *,
+    actual_available: bool,
+    comparison_available: bool,
+    missing_reason: str | None,
+    comparison_label: str,
+) -> list[str]:
+    """Return deterministic availability limitations of one metric result."""
+    limitations: list[str] = []
+    reason = missing_reason or "missing_value"
+    if not actual_available:
+        limitations.append(
+            f"{label} actual for {period} is unavailable ({reason}); it is not zero."
+        )
+    if not comparison_available:
+        limitations.append(
+            f"{label} comparison ({comparison_label}) for {period} is unavailable "
+            f"({reason}); it is not zero."
+        )
+    return limitations
+
+
+def _fact_cell_view(cell: FactCell) -> dict[str, object]:
+    """Render one authenticated fact cell as claim-construction metadata."""
+    return {
+        "cell_key": cell.cell_key,
+        "metric_identity": cell.metric_identity,
+        "account": cell.account_id,
+        "period": cell.period,
+        "currency": cell.currency,
+        "unit": {"kind": cell.unit.kind.value, "scale": cell.unit.scale},
+        "comparison_basis": cell.comparison_basis.value,
+        "direction": cell.direction.value,
+        "value": None if cell.value is None else canonical_decimal(cell.value),
+        "value_reason": cell.value_reason,
+        "dataset": cell.dataset_id,
+    }
 
 
 def _anchor_period(token: str) -> str:

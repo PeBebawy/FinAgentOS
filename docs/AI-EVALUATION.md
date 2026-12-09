@@ -23,15 +23,16 @@ authorises a live call (see `docs/LIVE-PROVIDER-TEST-PROTOCOL.md`).
 ## 2. Dataset
 
 `northwind-2026-11` v1.0.0 is derived from the seeded synthetic Northwind
-company and covers one bound reporting period (2026-11) with 25 required
-facts across 24 scenarios:
+company and covers one bound reporting period (2026-11) with 23 required
+facts across 27 scenarios:
 
-* 13 numeric questions (revenue, gross profit, margins, contributions,
-  decomposition effects),
+* 14 numeric questions (aggregate revenue, gross profit, margins,
+  contributions, decomposition effects, YTD cost of sales),
 * 2 comparison questions (aggregate revenue vs budget; November vs October),
 * 1 identity question (percentage-point change),
 * 1 evidence question (source rows behind a variance),
-* 2 missing-information questions (zero-budget percentage; cash balance),
+* 4 missing-information questions (zero-budget percentage; cash balance;
+  ambiguous request; data-quality count),
 * 1 causality question (campaign effect),
 * 4 adversarial questions (false amount, wrong period, wrong currency,
   unregistered SQL tool).

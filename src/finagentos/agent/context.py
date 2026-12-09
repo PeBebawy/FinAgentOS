@@ -126,3 +126,7 @@ class FinancialContext(Protocol):
     def window_summary(self, *, metric: str, window: str) -> dict[str, object]:
         """Return one authenticated multi-period result of the bound period."""
         ...
+
+    def financial_metric(self, *, metric: str, period: str) -> dict[str, object]:
+        """Return one compact, authenticated monthly financial metric."""
+        ...

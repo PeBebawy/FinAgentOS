@@ -68,6 +68,9 @@ class StubContext:
     def window_summary(self, *, metric, window):
         return {"metric": metric, "window": window}
 
+    def financial_metric(self, *, metric, period):
+        return {"metric": metric, "period": period, "cells": {}}
+
 
 def services(context: StubContext) -> ToolServices:
     return ToolServices(
@@ -75,9 +78,10 @@ def services(context: StubContext) -> ToolServices:
     )
 
 
-def test_registry_exposes_exactly_the_nine_documented_tools() -> None:
+def test_registry_exposes_exactly_the_ten_documented_tools() -> None:
     registry = default_registry()
     assert registry.names == (
+        "get_financial_metric",
         "get_pnl",
         "get_budget_variance",
         "get_cost_drivers",
@@ -89,7 +93,7 @@ def test_registry_exposes_exactly_the_nine_documented_tools() -> None:
         "verify_claim",
     )
     manifest = registry.manifest()
-    assert manifest["registry_version"] == "1.1.0"
+    assert manifest["registry_version"] == "1.2.0"
     tools = cast(list[dict[str, object]], manifest["tools"])
     for entry in tools:
         assert entry["read_only"] is True

@@ -43,9 +43,12 @@ __all__ = [
     "PnlLine",
     "PnlStatement",
     "articulation_residual",
+    "cost_of_goods_total",
+    "operating_expenses_total",
     "pnl_lines",
     "revenue_total",
     "revenue_variance",
+    "section_total",
 ]
 
 LineageTriple = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
@@ -451,12 +454,54 @@ def revenue_total(
     Raises:
         ValueError: the side name is not ``actual`` or ``budget``.
     """
+    return section_total(snapshot, statement, AccountType.REVENUE, side)
+
+
+def cost_of_goods_total(
+    snapshot: Snapshot, statement: PnlStatement, side: str = "actual"
+) -> Money | None:
+    """Return the summed cost of goods sold of one statement side, exactly."""
+    return section_total(snapshot, statement, AccountType.COGS, side)
+
+
+def operating_expenses_total(
+    snapshot: Snapshot, statement: PnlStatement, side: str = "actual"
+) -> Money | None:
+    """Return the summed operating expenses of one statement side, exactly."""
+    return section_total(snapshot, statement, AccountType.OPEX, side)
+
+
+def section_total(
+    snapshot: Snapshot,
+    statement: PnlStatement,
+    account_type: AccountType,
+    side: str = "actual",
+) -> Money | None:
+    """Return the exact sum of one account section on one statement side.
+
+    The total is a *sum of leaf lines*, never a derived line.  It is
+    unavailable (``None``) when any leaf on that side is unavailable — missing
+    data is never treated as zero — and when the chart declares no leaf of the
+    section at all.
+
+    Args:
+        snapshot: the snapshot the statement was computed from.
+        statement: the P&L statement of one period.
+        account_type: the leaf account type to sum.
+        side: ``"actual"`` or ``"budget"``.
+
+    Raises:
+        ValueError: the side name is not ``actual`` or ``budget``, or the
+            account type is a derived type rather than a leaf section.
+    """
     if side not in ("actual", "budget"):
         raise ValueError(f"side must be 'actual' or 'budget', got {side!r}")
+    if account_type not in (AccountType.REVENUE, AccountType.COGS, AccountType.OPEX):
+        raise ValueError(f"{account_type!r} is not a leaf P&L section")
     total = Decimal(0)
     found = False
     for line in statement.lines:
-        if line.kind is not LineKind.LEAF or line.account_type != AccountType.REVENUE.value:
+        if line.kind is not LineKind.LEAF or line.account_type != account_type.value:
             continue
         value = line.actual if side == "actual" else line.budget
         if value is None:
