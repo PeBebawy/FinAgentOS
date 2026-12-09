@@ -51,9 +51,11 @@ workspace database, report files, or any credential-shaped value.
 ## 4. Credential handling
 
 - `FINAGENTOS_API_KEY` is read from the environment at construction.
-- It is sent only as `Authorization: Bearer …` to the fixed endpoint.
-- `repr`, `describe_live_provider()`, error messages and audit records omit it;
-  provider error bodies are truncated and redacted.
+- It is sent only in the `Authorization` header to the fixed endpoint.
+- `repr`, `describe_live_provider()`, error messages and audit records omit it.
+  Provider response bodies are never copied into an error message or the audit
+  record; only allowlisted diagnostics (error kind, HTTP status, retryability,
+  transport/response flags, elapsed time, usage-unknown) are recorded.
 - `/api/v1/providers` exposes only `configured`, model id, endpoint host and
   limits — never the key.
 
@@ -115,16 +117,28 @@ Run each and confirm the independent verifier's verdict:
 | External endpoint without egress approval | exit 3, "egress is not enabled" |
 | Missing key for hosted endpoint | exit 3, `FINAGENTOS_API_KEY` required |
 | Auth/rate limit/5xx/timeout | `ProviderError` mapped to a stop reason; retries bounded to 2 |
+| Provider failure | Every attempt is in `provider_attempts` with kind, HTTP status, retryability, `transport_invoked`, `response_received`, elapsed time and usage-unknown; the raw body is not recorded |
+| Oversized response (> 2 MiB) | refused at the transport boundary before parsing; the status of an oversized error response is still recorded |
 | Redirect | refused; no second host is contacted |
 | Budget exhausted | `budget_exhausted`; no partial answer presented as verified |
 | Model proposes an unregistered tool | rejected, never executed |
 
 ## 10. Reported token consumption
 
-The audit record and CLI output report: model calls, tool calls, charged
-tokens, reported input/output tokens, unknown-usage calls, retries, payload
-bytes and elapsed seconds. If a provider omits usage, `unknown_usage_calls`
-increases and the reserved estimate stays charged.
+The audit record and CLI output report: model calls, failed model calls, tool
+calls, charged tokens, reserved tokens, reported input/output tokens,
+unknown-usage calls, retries, payload bytes and elapsed seconds. If a provider
+omits usage, `unknown_usage_calls` increases and the reserved estimate stays
+charged. `charged_tokens` is the internal budget charge, not a confirmed
+provider bill; a failed attempt is recorded as unknown usage, never as zero
+cost. The run's elapsed time is measured after the last unit of work, not at
+dispatch.
+
+A genuine live run records actual UTC start/finish timestamps and generates a
+unique request id and session id; the derived run id and audit filename are
+therefore unique, and an existing differing record is never overwritten.
+Offline demo/API fixtures keep their fixed clock and timestamp so their audit
+output stays deterministic.
 
 ## 11. Procedure
 

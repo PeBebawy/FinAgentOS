@@ -224,7 +224,7 @@ def test_invalid_json_is_a_contract_failure() -> None:
 
 
 def test_authentication_failure_is_normalised_and_redacted() -> None:
-    secret = "sk-test-super-secret"
+    secret = "unit-test-placeholder-token"
     with (
         local_server([ScriptedResponse(401, _body({"error": f"invalid key {secret}"}))]) as server,
         pytest.raises(ProviderError) as info,
@@ -232,7 +232,14 @@ def test_authentication_failure_is_normalised_and_redacted() -> None:
         _provider(server.url, api_key=secret).complete(_request())
     assert info.value.kind is ProviderErrorKind.AUTH
     assert secret not in info.value.message
-    assert "[redacted]" in info.value.message
+    # The body is not copied at all; the fixed explanation carries no secret.
+    assert info.value.message == "provider authentication or authorisation failed (401)"
+    diagnostics = info.value.diagnostics
+    assert diagnostics is not None
+    assert diagnostics.http_status == 401
+    assert diagnostics.response_received is True
+    assert diagnostics.transport_invoked is True
+    assert secret not in json.dumps(diagnostics.to_json())
 
 
 def test_rate_limit_is_retryable() -> None:

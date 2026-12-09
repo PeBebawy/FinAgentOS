@@ -39,6 +39,11 @@ REGISTRY_VERSION = "1.0.0"
 _NOW = "2026-12-01T00:00:00Z"
 
 
+def _fixed_clock() -> float:
+    """Return a deterministic clock reading for the scripted API provider."""
+    return 0
+
+
 def _provider_status(provider: str) -> dict[str, Any]:
     """Describe a requested provider without contacting it."""
     if provider == "scripted":
@@ -96,6 +101,7 @@ def _run_agent(
             session,
             context,
             provider,
+            clock=_fixed_clock,
             started_at=_NOW,
             finished_at=_NOW,
         )

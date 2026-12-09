@@ -16,6 +16,7 @@ No model-supplied string ever reaches this module as a URL.
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import urllib.error
 import urllib.parse
@@ -36,6 +37,37 @@ __all__ = [
 ]
 
 _MAX_REQUEST_BYTES = 4 * 1024 * 1024
+#: Documented ceiling for any provider response body, successful or error.
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+class _Readable(Protocol):
+    """A byte stream that supports a bounded read."""
+
+    def read(self, size: int, /) -> bytes:
+        """Read at most ``size`` bytes."""
+        ...
+
+
+def _bounded_read(stream: _Readable, limit: int) -> bytes:
+    """Read at most ``limit`` bytes, refusing anything larger.
+
+    The stream is read with a one-byte overflow sentinel so an oversized
+    body is detected before the whole payload is allocated.  ``read(n)``
+    itself allocates at most ``n`` bytes, which is the bounded sentinel.
+
+    Raises:
+        ProviderError: the body exceeds the documented ceiling.
+    """
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ProviderError(
+            ProviderErrorKind.BAD_RESPONSE,
+            "provider response exceeds the documented 2 MiB size ceiling",
+            transport_invoked=True,
+            response_received=True,
+        )
+    return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,13 +243,26 @@ class UrllibTransport:
                 return HttpResponse(
                     status=int(response.status),
                     headers={key.lower(): value for key, value in response.headers.items()},
-                    body=response.read(),
+                    body=_bounded_read(response, _MAX_RESPONSE_BYTES),
                 )
         except urllib.error.HTTPError as error:
+            try:
+                error_body = b"" if error.fp is None else _bounded_read(error, _MAX_RESPONSE_BYTES)
+            except ProviderError as oversized:
+                raise ProviderError(
+                    oversized.kind,
+                    oversized.message,
+                    status=int(error.code),
+                    transport_invoked=True,
+                    response_received=True,
+                ) from oversized
+            finally:
+                with contextlib.suppress(Exception):
+                    error.close()
             return HttpResponse(
                 status=int(error.code),
                 headers={key.lower(): value for key, value in (error.headers or {}).items()},
-                body=error.read() if error.fp is not None else b"",
+                body=error_body,
             )
         except TimeoutError as error:
             raise ProviderError(

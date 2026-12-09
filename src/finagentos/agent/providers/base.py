@@ -170,12 +170,19 @@ class ProviderRequest:
 
 @dataclass(frozen=True, slots=True)
 class ProviderResponse:
-    """One provider turn plus observed usage and a fingerprint of the body."""
+    """One provider turn plus observed usage and a fingerprint of the body.
+
+    ``transport_invoked`` and ``response_received`` are observed facts about
+    how the turn was obtained.  A scripted provider leaves both false: a
+    recorded model call is not evidence that an HTTP request succeeded.
+    """
 
     turn: AssistantTurn
     usage: TokenUsage | None
     model_id: str
     raw_sha256: str
+    transport_invoked: bool = False
+    response_received: bool = False
 
     def __post_init__(self) -> None:
         """Validate the response envelope."""

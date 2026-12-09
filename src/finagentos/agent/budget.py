@@ -109,6 +109,7 @@ class BudgetUsage:
     """Observed consumption of one run."""
 
     model_calls: int = 0
+    failed_model_calls: int = 0
     tool_calls: int = 0
     reported_input_tokens: int = 0
     reported_output_tokens: int = 0
@@ -173,6 +174,15 @@ class BudgetGovernor:
                 f"wall-clock budget of {self.limits.max_wall_seconds:g}s exhausted",
             )
 
+    def finalize(self) -> None:
+        """Record the actual elapsed duration after the last unit of work.
+
+        ``check_active`` samples the clock before work is dispatched, so its
+        last sample can be near zero even when a provider call then blocks
+        for seconds.  The run calls this once at the end to record real time.
+        """
+        self.usage.elapsed_seconds = max(0.0, self._clock() - self._started)
+
     # -- model calls -------------------------------------------------------
 
     def consume_model_call(self, *, estimated_tokens: int) -> None:
@@ -218,6 +228,17 @@ class BudgetGovernor:
         # conservative estimate; never let a report erase a higher estimate.
         if actual > estimated_tokens:
             self.usage.estimated_tokens += actual - estimated_tokens
+
+    def record_failed_attempt(self) -> None:
+        """Account for a failed model attempt without weakening the governor.
+
+        The dispatch-time reservation stays charged because a failed request
+        may still have reached — and been billed by — the provider.  No
+        provider usage was observed, so the attempt is unknown-usage rather
+        than zero-cost.
+        """
+        self.usage.failed_model_calls += 1
+        self.usage.unknown_usage_calls += 1
 
     # -- tool calls and payloads ------------------------------------------
 

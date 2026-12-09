@@ -355,6 +355,11 @@ def _scripts() -> list[
     ]
 
 
+def _fixed_clock() -> float:
+    """Return a deterministic clock reading for offline fixture runs."""
+    return 0.0
+
+
 def run_agent_demo(root: Path, *, now: str = DEMO_NOW) -> AgentDemoResult:
     """Run the deterministic offline agent demonstration.
 
@@ -394,6 +399,7 @@ def run_agent_demo(root: Path, *, now: str = DEMO_NOW) -> AgentDemoResult:
                 session,
                 context,
                 provider,
+                clock=_fixed_clock,
                 started_at=now,
                 finished_at=now,
             )

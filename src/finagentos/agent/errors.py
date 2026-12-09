@@ -8,6 +8,7 @@ bare ``Exception``: the caller receives an :class:`AgentRun` with an explicit
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import ClassVar
 
@@ -18,6 +19,7 @@ __all__ = [
     "BudgetExhausted",
     "ContextTrustError",
     "PolicyViolation",
+    "ProviderDiagnostics",
     "ProviderError",
     "ProviderErrorKind",
     "StopReason",
@@ -145,6 +147,10 @@ class ProviderError(AgentError):
     ``retryable`` tells the runtime whether another model call is permitted;
     it is a hint, not an instruction — the governor still applies its retry
     ceiling.
+
+    ``diagnostics`` is an allowlisted, secret-free record of the failed
+    attempt.  It is attached by the adapter at the transport boundary; the
+    exception message alone is never treated as the diagnostic record.
     """
 
     default_code: ClassVar[str] = "E_PROVIDER"
@@ -156,9 +162,60 @@ class ProviderError(AgentError):
         *,
         retryable: bool = False,
         status: int | None = None,
+        diagnostics: ProviderDiagnostics | None = None,
+        transport_invoked: bool = False,
+        response_received: bool = False,
     ) -> None:
         """Create a normalised provider error."""
         super().__init__(message, code=f"E_PROVIDER_{kind.value.upper()}")
         self.kind = kind
         self.retryable = retryable
         self.status = status
+        self.diagnostics = diagnostics
+        #: Observed by a transport that raised after dispatching/receiving.
+        self.transport_invoked = transport_invoked
+        self.response_received = response_received
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderDiagnostics:
+    """Bounded, sanitised facts about one failed provider attempt.
+
+    Only allowlisted fields are recorded.  Raw request payloads, response
+    bodies, headers, credentials and provider-generated prose are never
+    copied: ``explanation`` is one of this project's fixed messages.
+    """
+
+    provider_id: str
+    model_id: str
+    endpoint_host: str | None
+    attempt: int
+    error_kind: ProviderErrorKind
+    http_status: int | None
+    retryable: bool
+    transport_invoked: bool
+    response_received: bool
+    explanation: str
+    elapsed_seconds: float
+    reported_input_tokens: int | None = None
+    reported_output_tokens: int | None = None
+    usage_unknown: bool = True
+
+    def to_json(self) -> dict[str, object]:
+        """Return the diagnostics as a canonical JSON object."""
+        return {
+            "provider_id": self.provider_id,
+            "model_id": self.model_id,
+            "endpoint_host": self.endpoint_host,
+            "attempt": self.attempt,
+            "error_kind": self.error_kind.value,
+            "http_status": self.http_status,
+            "retryable": self.retryable,
+            "transport_invoked": self.transport_invoked,
+            "response_received": self.response_received,
+            "explanation": self.explanation,
+            "elapsed_seconds": round(self.elapsed_seconds, 6),
+            "reported_input_tokens": self.reported_input_tokens,
+            "reported_output_tokens": self.reported_output_tokens,
+            "usage_unknown": self.usage_unknown,
+        }

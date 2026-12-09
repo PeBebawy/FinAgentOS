@@ -25,7 +25,12 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Final
 
-from finagentos.agent.audit import AgentAuditRecord, AgentRun, ProviderCallTrace
+from finagentos.agent.audit import (
+    AgentAuditRecord,
+    AgentRun,
+    ProviderAttemptTrace,
+    ProviderCallTrace,
+)
 from finagentos.agent.budget import BudgetGovernor
 from finagentos.agent.context import FinancialContext
 from finagentos.agent.errors import (
@@ -150,6 +155,7 @@ class AgentRuntime:
         tool_results: list[ToolResult] = []
         traces: list[ToolTrace] = []
         provider_traces: list[ProviderCallTrace] = []
+        provider_attempts: list[ProviderAttemptTrace] = []
         claims: list[FinancialClaim] = []
         rejected: list[ClaimView] = []
         answer_text = ""
@@ -207,31 +213,60 @@ class AgentRuntime:
                     tools=definitions,
                     max_output_tokens=max_output,
                 )
+                request_digest = fingerprint(
+                    {
+                        "model": provider_request.model,
+                        "messages": [
+                            {
+                                "role": message.role.value,
+                                "content": message.content,
+                                "tool_call_id": message.tool_call_id,
+                            }
+                            for message in provider_request.messages
+                        ],
+                        "tools": [tool.name for tool in provider_request.tools],
+                    }
+                )
+                attempt_index = len(provider_attempts) + 1
                 try:
                     provider_response = provider.complete(provider_request)
                 except ProviderError as error:
+                    governor.record_failed_attempt()
+                    provider_attempts.append(
+                        _failed_provider_attempt(attempt_index, request_digest, error)
+                    )
                     if error.retryable:
                         governor.consume_retry()
                         continue
                     raise
                 governor.record_model_usage(provider_response.usage, estimated_tokens=estimated)
+                provider_attempts.append(
+                    ProviderAttemptTrace(
+                        index=attempt_index,
+                        outcome="ok",
+                        request_digest=request_digest,
+                        transport_invoked=provider_response.transport_invoked,
+                        response_received=provider_response.response_received,
+                        reported_input_tokens=(
+                            None
+                            if provider_response.usage is None
+                            else provider_response.usage.input_tokens
+                        ),
+                        reported_output_tokens=(
+                            None
+                            if provider_response.usage is None
+                            else provider_response.usage.output_tokens
+                        ),
+                        usage_unknown=(
+                            provider_response.usage is None
+                            or not provider_response.usage.is_complete
+                        ),
+                    )
+                )
                 provider_traces.append(
                     ProviderCallTrace(
                         index=len(provider_traces) + 1,
-                        request_digest=fingerprint(
-                            {
-                                "model": provider_request.model,
-                                "messages": [
-                                    {
-                                        "role": message.role.value,
-                                        "content": message.content,
-                                        "tool_call_id": message.tool_call_id,
-                                    }
-                                    for message in provider_request.messages
-                                ],
-                                "tools": [tool.name for tool in provider_request.tools],
-                            }
-                        ),
+                        request_digest=request_digest,
                         response_digest=provider_response.raw_sha256,
                         reported_input_tokens=(
                             None
@@ -341,6 +376,7 @@ class AgentRuntime:
             status = StopReason.INVALID_MODEL_OUTPUT
             detail = f"{error.code}: {error.message}"
 
+        governor.finalize()
         response = build_safe_response(
             request_id=request.request_id,
             status=status,
@@ -371,6 +407,7 @@ class AgentRuntime:
             metadata=metadata,
             traces=tuple(traces),
             provider_traces=tuple(provider_traces),
+            provider_attempts=tuple(provider_attempts),
             verification=verification,
             rejected=tuple(rejected),
         )
@@ -508,6 +545,47 @@ def _verify_claims(
     return verify_claims_authenticated(claims, pack, registry_version=services.verification_version)
 
 
+def _failed_provider_attempt(
+    index: int, request_digest: str, error: ProviderError
+) -> ProviderAttemptTrace:
+    """Return an allowlisted attempt trace for one failed provider call.
+
+    Adapter diagnostics are authoritative when present.  A provider that does
+    not supply them (for example a scripted fake) is recorded honestly as
+    having invoked no HTTP transport.
+    """
+    diagnostics = error.diagnostics
+    if diagnostics is None:
+        return ProviderAttemptTrace(
+            index=index,
+            outcome="error",
+            request_digest=request_digest,
+            error_code=error.code,
+            error_kind=error.kind.value,
+            http_status=error.status,
+            retryable=error.retryable,
+            transport_invoked=False,
+            response_received=False,
+            explanation=error.message,
+        )
+    return ProviderAttemptTrace(
+        index=index,
+        outcome="error",
+        request_digest=request_digest,
+        error_code=error.code,
+        error_kind=diagnostics.error_kind.value,
+        http_status=diagnostics.http_status,
+        retryable=diagnostics.retryable,
+        transport_invoked=diagnostics.transport_invoked,
+        response_received=diagnostics.response_received,
+        explanation=diagnostics.explanation,
+        elapsed_seconds=diagnostics.elapsed_seconds,
+        reported_input_tokens=diagnostics.reported_input_tokens,
+        reported_output_tokens=diagnostics.reported_output_tokens,
+        usage_unknown=diagnostics.usage_unknown,
+    )
+
+
 def _audit_record(
     *,
     request: AgentRequest,
@@ -516,6 +594,7 @@ def _audit_record(
     metadata: ExecutionMetadata,
     traces: tuple[ToolTrace, ...],
     provider_traces: tuple[ProviderCallTrace, ...],
+    provider_attempts: tuple[ProviderAttemptTrace, ...],
     verification: VerificationResult | None,
     rejected: tuple[ClaimView, ...],
 ) -> AgentAuditRecord:
@@ -564,6 +643,7 @@ def _audit_record(
             (view.claim_id, view.reasons[0] if view.reasons else "rejected") for view in rejected
         ),
         budget=metadata.budget,
+        provider_attempts=provider_attempts,
         started_at=metadata.started_at,
         finished_at=metadata.finished_at,
     )

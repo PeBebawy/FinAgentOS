@@ -14,11 +14,17 @@ an injected transport or a local test server, never a real provider.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Final
 
 from finagentos.agent.budget import TokenUsage
-from finagentos.agent.errors import AgentRequestError, ProviderError, ProviderErrorKind
+from finagentos.agent.errors import (
+    AgentRequestError,
+    ProviderDiagnostics,
+    ProviderError,
+    ProviderErrorKind,
+)
 from finagentos.agent.providers.base import (
     AssistantTurn,
     ProviderCapabilities,
@@ -35,7 +41,6 @@ from finagentos.agent.providers.http import (
     HttpTransport,
     UrllibTransport,
     normalise_base_url,
-    redact,
 )
 from finagentos.agent.types import ToolCall
 
@@ -53,7 +58,6 @@ NEBIUS_BASE_URL: Final[str] = "https://api.studio.nebius.ai/v1"
 
 #: Provider response bodies larger than this are refused unread as unusable.
 _MAX_BODY_BYTES: Final[int] = 2 * 1024 * 1024
-_MAX_ERROR_BODY_BYTES: Final[int] = 512
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +118,9 @@ class OpenAICompatibleProvider:
         )
         self._transport = config.transport or UrllibTransport()
         self._url = normalise_base_url(config.base_url) + "/chat/completions"
+        #: One-based count of attempts made by this adapter instance, used in
+        #: diagnostics only.  It never enters a financial digest.
+        self._attempts = 0
 
     @property
     def name(self) -> str:
@@ -140,68 +147,108 @@ class OpenAICompatibleProvider:
 
         Raises:
             ProviderError: authentication, rate limit, timeout, redirect,
-                unsupported capability or a malformed response.
+                unsupported capability or a malformed response.  Every raised
+                error carries sanitised :class:`ProviderDiagnostics`.
         """
-        if request.tools and not self.capabilities.supports_tool_calls:
-            raise ProviderError(
-                ProviderErrorKind.UNSUPPORTED_CAPABILITY,
-                f"model {self.config.model!r} does not support tool calling; "
-                "no financial analysis is attempted",
-            )
-        if request.model != self.config.model:
-            raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE,
-                "the request model differs from the configured model identifier",
-            )
-        if self.requires_egress and not self.config.allow_external:
-            raise ProviderError(
-                ProviderErrorKind.UNAVAILABLE,
-                "external provider egress is disabled by configuration",
-            )
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self.config.api_key is not None:
-            headers["Authorization"] = f"Bearer {self.config.api_key}"
-        elif self.requires_egress:
-            raise ProviderError(
-                ProviderErrorKind.AUTH,
-                "the hosted provider requires an API key; none is configured",
-            )
+        self._attempts += 1
+        attempt = self._attempts
+        started = time.monotonic()
+        transport_invoked = False
+        response_received = False
+        try:
+            if request.tools and not self.capabilities.supports_tool_calls:
+                raise ProviderError(
+                    ProviderErrorKind.UNSUPPORTED_CAPABILITY,
+                    f"model {self.config.model!r} does not support tool calling; "
+                    "no financial analysis is attempted",
+                )
+            if request.model != self.config.model:
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "the request model differs from the configured model identifier",
+                )
+            if self.requires_egress and not self.config.allow_external:
+                raise ProviderError(
+                    ProviderErrorKind.UNAVAILABLE,
+                    "external provider egress is disabled by configuration",
+                )
+            headers = {"Content-Type": "application/json", "Accept": "application/json"}
+            if self.config.api_key is not None:
+                headers["Authorization"] = f"Bearer {self.config.api_key}"
+            elif self.requires_egress:
+                raise ProviderError(
+                    ProviderErrorKind.AUTH,
+                    "the hosted provider requires an API key; none is configured",
+                )
 
-        max_tokens = request.max_output_tokens or self.config.max_output_tokens
-        if self.capabilities.max_output_tokens is not None:
-            max_tokens = min(max_tokens, self.capabilities.max_output_tokens)
-        payload: dict[str, object] = {
-            "model": self.config.model,
-            "messages": serialise_messages(request.messages),
-            "temperature": 0,
-            "max_tokens": max_tokens,
-        }
-        if request.tools:
-            payload["tools"] = serialise_tools(request.tools)
-            payload["tool_choice"] = "auto"
-        if self.capabilities.supports_json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            max_tokens = request.max_output_tokens or self.config.max_output_tokens
+            if self.capabilities.max_output_tokens is not None:
+                max_tokens = min(max_tokens, self.capabilities.max_output_tokens)
+            payload: dict[str, object] = {
+                "model": self.config.model,
+                "messages": serialise_messages(request.messages),
+                "temperature": 0,
+                "max_tokens": max_tokens,
+            }
+            if request.tools:
+                payload["tools"] = serialise_tools(request.tools)
+                payload["tool_choice"] = "auto"
+            if self.capabilities.supports_json_mode:
+                payload["response_format"] = {"type": "json_object"}
+            body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
-        self._policy.validate(self._url)
-        response = self._transport.request(
-            self._url,
-            method="POST",
-            headers=headers,
-            body=body,
-            timeout=float(self.config.timeout_seconds),
-        )
-        self._check_status(response)
-        return self._parse_response(response)
+            self._policy.validate(self._url)
+            transport_invoked = True
+            response = self._transport.request(
+                self._url,
+                method="POST",
+                headers=headers,
+                body=body,
+                timeout=float(self.config.timeout_seconds),
+            )
+            response_received = True
+            self._check_status(response)
+            parsed = self._parse_response(response)
+            return ProviderResponse(
+                turn=parsed.turn,
+                usage=parsed.usage,
+                model_id=parsed.model_id,
+                raw_sha256=parsed.raw_sha256,
+                transport_invoked=True,
+                response_received=True,
+            )
+        except ProviderError as error:
+            if error.diagnostics is None:
+                error.diagnostics = ProviderDiagnostics(
+                    provider_id=self.config.provider_id,
+                    model_id=self.config.model,
+                    endpoint_host=self._policy.host,
+                    attempt=attempt,
+                    error_kind=error.kind,
+                    http_status=error.status,
+                    retryable=error.retryable,
+                    transport_invoked=transport_invoked or error.transport_invoked,
+                    response_received=response_received or error.response_received,
+                    explanation=error.message,
+                    elapsed_seconds=max(0.0, time.monotonic() - started),
+                    reported_input_tokens=None,
+                    reported_output_tokens=None,
+                    usage_unknown=True,
+                )
+            raise
 
     # -- response handling -------------------------------------------------
 
     def _check_status(self, response: HttpResponse) -> None:
-        """Map an HTTP status onto a normalised provider error."""
+        """Map an HTTP status onto a normalised provider error.
+
+        The explanation is a fixed project message keyed by status class.  The
+        provider's response body is deliberately not copied into the error:
+        it is untrusted text that may contain secrets or financial data.
+        """
         status = response.status
         if 200 <= status < 300:
             return
-        detail = self._safe_detail(response.body)
         if 300 <= status < 400:
             raise ProviderError(
                 ProviderErrorKind.REDIRECT,
@@ -211,34 +258,34 @@ class OpenAICompatibleProvider:
         if status in {401, 403}:
             raise ProviderError(
                 ProviderErrorKind.AUTH,
-                f"provider authentication failed ({status}); {detail}",
+                f"provider authentication or authorisation failed ({status})",
                 status=status,
             )
         if status == 429:
             raise ProviderError(
                 ProviderErrorKind.RATE_LIMIT,
-                f"provider rate limit reached ({status}); {detail}",
+                f"provider rate limit reached ({status})",
                 retryable=True,
                 status=status,
             )
         if status >= 500:
             raise ProviderError(
                 ProviderErrorKind.UNAVAILABLE,
-                f"provider is unavailable ({status}); {detail}",
+                f"provider is unavailable ({status})",
                 retryable=True,
+                status=status,
+            )
+        if status in {400, 404, 422}:
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE,
+                f"provider rejected the request ({status})",
                 status=status,
             )
         raise ProviderError(
             ProviderErrorKind.BAD_RESPONSE,
-            f"provider returned an unexpected status ({status}); {detail}",
+            f"provider returned an unexpected status ({status})",
             status=status,
         )
-
-    def _safe_detail(self, body: bytes) -> str:
-        """Return a short, secret-free description of an error body."""
-        text = body[:_MAX_ERROR_BODY_BYTES].decode("utf-8", errors="replace")
-        text = " ".join(text.split())
-        return redact(text, self.config.api_key)[:200]
 
     def _parse_response(self, response: HttpResponse) -> ProviderResponse:
         """Parse a successful body into a provider-neutral turn."""

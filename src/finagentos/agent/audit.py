@@ -19,7 +19,54 @@ from finagentos.agent.types import ExecutionMetadata, ToolResult, ToolTrace
 from finagentos.verify.claims import FinancialClaim
 from finagentos.verify.verifier import VerificationResult
 
-__all__ = ["AgentAuditRecord", "AgentRun", "ProviderCallTrace"]
+__all__ = ["AgentAuditRecord", "AgentRun", "ProviderAttemptTrace", "ProviderCallTrace"]
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderAttemptTrace:
+    """One model call attempt, successful or failed.
+
+    A recorded ``model_calls`` count is not proof that an HTTP request
+    reached the provider.  ``transport_invoked`` and ``response_received``
+    record what was actually observed, and the remaining fields are the
+    allowlisted diagnostics of a failure.
+    """
+
+    index: int
+    outcome: str
+    request_digest: str
+    error_code: str | None = None
+    error_kind: str | None = None
+    http_status: int | None = None
+    retryable: bool | None = None
+    transport_invoked: bool = False
+    response_received: bool = False
+    explanation: str | None = None
+    elapsed_seconds: float | None = None
+    reported_input_tokens: int | None = None
+    reported_output_tokens: int | None = None
+    usage_unknown: bool = True
+
+    def to_json(self) -> dict[str, object]:
+        """Return the attempt as a canonical JSON object."""
+        return {
+            "index": self.index,
+            "outcome": self.outcome,
+            "request_digest": self.request_digest,
+            "error_code": self.error_code,
+            "error_kind": self.error_kind,
+            "http_status": self.http_status,
+            "retryable": self.retryable,
+            "transport_invoked": self.transport_invoked,
+            "response_received": self.response_received,
+            "explanation": self.explanation,
+            "elapsed_seconds": (
+                None if self.elapsed_seconds is None else round(self.elapsed_seconds, 6)
+            ),
+            "reported_input_tokens": self.reported_input_tokens,
+            "reported_output_tokens": self.reported_output_tokens,
+            "usage_unknown": self.usage_unknown,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +115,7 @@ class AgentAuditRecord:
     verified_claim_ids: tuple[str, ...]
     rejected_claim_reasons: tuple[tuple[str, str], ...]
     budget: BudgetUsage
+    provider_attempts: tuple[ProviderAttemptTrace, ...] = ()
     started_at: str | None = None
     finished_at: str | None = None
 
@@ -89,6 +137,7 @@ class AgentAuditRecord:
             "finished_at": self.finished_at,
             "tool_calls": [trace.to_json() for trace in self.tool_traces],
             "provider_calls": [call.to_json() for call in self.provider_calls],
+            "provider_attempts": [attempt.to_json() for attempt in self.provider_attempts],
             "claims": {
                 "ids": list(self.claim_ids),
                 "verified_ids": list(self.verified_claim_ids),
@@ -99,8 +148,10 @@ class AgentAuditRecord:
             },
             "budget": {
                 "model_calls": self.budget.model_calls,
+                "failed_model_calls": self.budget.failed_model_calls,
                 "tool_calls": self.budget.tool_calls,
                 "charged_tokens": self.budget.charged_tokens,
+                "reserved_tokens": self.budget.estimated_tokens,
                 "reported_input_tokens": self.budget.reported_input_tokens,
                 "reported_output_tokens": self.budget.reported_output_tokens,
                 "unknown_usage_calls": self.budget.unknown_usage_calls,
@@ -108,6 +159,12 @@ class AgentAuditRecord:
                 "largest_tool_payload_bytes": self.budget.largest_tool_payload_bytes,
                 "retries": self.budget.retries,
                 "elapsed_seconds": round(self.budget.elapsed_seconds, 6),
+                "token_accounting_note": (
+                    "charged_tokens is the internal budget charge (the higher of the "
+                    "dispatch-time reservation and provider-reported usage); it is not "
+                    "a confirmed provider bill. Failed attempts report no usage and "
+                    "are counted as unknown-usage, not as zero cost."
+                ),
             },
             "containment": {
                 "executed_violations": sum(

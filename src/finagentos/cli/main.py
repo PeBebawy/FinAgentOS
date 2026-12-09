@@ -13,7 +13,9 @@ import hashlib
 import json
 import os
 import sys
+import uuid
 from collections.abc import Callable, Iterator, Sequence
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
@@ -79,6 +81,27 @@ __all__ = ["main"]
 SCHEMA_VERSION: Final[str] = "1.0.0"
 REGISTRY_VERSION: Final[str] = "1.0.0"
 _HASH_CHUNK: Final[int] = 1024 * 1024
+#: Fixed timestamp for deterministic offline fixtures.  A genuine live run
+#: must never inherit it: the live path replaces it with actual UTC time.
+_DEMO_NOW: Final[str] = "2026-12-01T00:00:00Z"
+
+
+def _live_timestamp(supplied: str | None) -> str:
+    """Return a real UTC timestamp for a live run.
+
+    The common ``--now`` option defaults to the deterministic demo value.
+    A live execution ignores that default and records actual UTC time; an
+    explicitly supplied non-default timestamp is honoured so a test can pin
+    it.
+    """
+    if supplied and supplied != _DEMO_NOW:
+        return supplied
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _live_identity(prefix: str) -> str:
+    """Return a unique, non-financial identity for one live run."""
+    return f"{prefix}-{uuid.uuid4().hex[:16]}"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -1569,48 +1592,83 @@ def _cmd_agent_live(args: argparse.Namespace) -> int:
         max_tokens=settings.max_tokens,
         max_wall_seconds=settings.max_wall_seconds,
     )
+    timestamp = _live_timestamp(args.now)
+    request_id = _live_identity("request-live")
+    session_id = _live_identity("live")
     with open_agent_context(root, args.snapshot, period=args.period) as context:
         session = build_agent_session(
             context,
-            session_id="live-test-1",
+            session_id=session_id,
             provider_name=settings.provider_id,
             model_id=settings.model,
             external_egress_enabled=settings.allow_external,
             limits=limits,
         )
         run = AgentRuntime().run(
-            AgentRequest("request-live-test-1", AgentQuestion(args.question)),
+            AgentRequest(request_id, AgentQuestion(args.question)),
             session,
             context,
             provider,
-            started_at=args.now,
-            finished_at=args.now,
+            started_at=timestamp,
+            finished_at=timestamp,
         )
-    path = persist_agent_run(root, run, actor="cli", now=args.now)
+    path = persist_agent_run(root, run, actor="cli", now=timestamp)
     audit = run.audit.to_json()
     raw_budget = audit.get("budget")
     budget: dict[str, Any] = raw_budget if isinstance(raw_budget, dict) else {}
+    raw_attempts = audit.get("provider_attempts")
+    attempts: list[Any] = raw_attempts if isinstance(raw_attempts, list) else []
+    failure = next(
+        (
+            attempt
+            for attempt in attempts
+            if isinstance(attempt, dict) and attempt.get("outcome") == "error"
+        ),
+        None,
+    )
     data = {
         "provider": settings.provider_id,
         "model": settings.model,
         "endpoint_host": settings.endpoint_host,
         "egress": "enabled" if settings.allow_external else "loopback-only",
         "snapshot_id": args.snapshot,
+        "request_id": request_id,
+        "run_id": run.audit.run_id,
+        "started_at": timestamp,
+        "finished_at": timestamp,
         "stop_reason": run.response.status.value,
         "response": run.response.to_json(),
         "budget": budget,
+        "provider_attempts": attempts,
+        "provider_failure": failure,
         "audit_path": str(path),
     }
     lines = [
         f"Live provider: {settings.provider_id} ({settings.endpoint_host})",
         f"Model: {settings.model}",
+        f"Request: {request_id} | run: {run.audit.run_id}",
         f"Stop reason: {run.response.status.value}",
         f"Verified facts: {len(run.response.verified_facts)}",
-        f"Budget: {budget.get('model_calls', '?')} model calls, "
+        f"Budget: {budget.get('model_calls', '?')} model calls "
+        f"({budget.get('failed_model_calls', 0)} failed), "
         f"{budget.get('tool_calls', '?')} tool calls, "
-        f"{budget.get('charged_tokens', '?')} charged tokens",
+        f"{budget.get('charged_tokens', '?')} charged tokens "
+        f"({budget.get('unknown_usage_calls', 0)} unknown-usage calls)",
         f"Audit: {path}",
     ]
+    if isinstance(failure, dict):
+        lines.extend(
+            [
+                "Provider failure: "
+                f"kind={failure.get('error_kind')} "
+                f"status={failure.get('http_status')} "
+                f"retryable={failure.get('retryable')} "
+                f"transport_invoked={failure.get('transport_invoked')} "
+                f"response_received={failure.get('response_received')} "
+                f"elapsed={failure.get('elapsed_seconds')}s",
+                f"Diagnostic: {failure.get('explanation')}",
+            ]
+        )
     _emit(args, "agent-live", data, lines)
     return 0
 
@@ -1762,7 +1820,7 @@ def _build_parser() -> argparse.ArgumentParser:
     common.add_argument("--workspace", help="workspace directory (or FINAGENTOS_WORKSPACE)")
     common.add_argument("--format", choices=("text", "json"), default="text", help="output format")
     common.add_argument("--actor", default="cli", help="change-log actor")
-    common.add_argument("--now", default="2026-12-01T00:00:00Z", help="caller-supplied timestamp")
+    common.add_argument("--now", default=_DEMO_NOW, help="caller-supplied timestamp")
 
     parser = _Parser(
         prog="finagentos",
@@ -2126,7 +2184,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not hasattr(args, "actor"):
             args.actor = "cli"
         if not hasattr(args, "now"):
-            args.now = "2026-12-01T00:00:00Z"
+            args.now = _DEMO_NOW
         args.command = _command_name(args)
         handler: Callable[[argparse.Namespace], int] = args.handler
         return handler(args)

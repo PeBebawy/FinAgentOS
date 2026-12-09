@@ -758,11 +758,19 @@ def persist_agent_run(root: Path, run: AgentRun, *, actor: str, now: str) -> Pat
     run_dir = root / "logs" / "agent-runs"
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / f"{run.audit.run_id}.json"
-    path.write_text(
-        json.dumps(run.audit.to_json(), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    encoded = json.dumps(run.audit.to_json(), indent=2, sort_keys=True) + "\n"
+    if path.exists():
+        # A repeated identical run (offline demo replay) is idempotent.  A
+        # different record with the same derived id is never silently
+        # overwritten: earlier audit evidence is preserved.
+        existing = path.read_text(encoding="utf-8")
+        if existing != encoded:
+            raise AgentRequestError(
+                f"an audit record for run {run.audit.run_id!r} already exists and differs; "
+                "refusing to overwrite earlier audit evidence"
+            )
+    else:
+        path.write_text(encoded, encoding="utf-8", newline="\n")
     verification = run.verification
     if verification is None or not run.claims:
         return path

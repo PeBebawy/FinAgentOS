@@ -333,10 +333,12 @@ class ExecutionMetadata:
             "detail": self.detail,
             "budget": {
                 "model_calls": self.budget.model_calls,
+                "failed_model_calls": self.budget.failed_model_calls,
                 "tool_calls": self.budget.tool_calls,
                 "reported_input_tokens": self.budget.reported_input_tokens,
                 "reported_output_tokens": self.budget.reported_output_tokens,
                 "estimated_tokens": self.budget.estimated_tokens,
+                "reserved_tokens": self.budget.estimated_tokens,
                 "charged_tokens": self.budget.charged_tokens,
                 "unknown_usage_calls": self.budget.unknown_usage_calls,
                 "payload_bytes": self.budget.payload_bytes,
