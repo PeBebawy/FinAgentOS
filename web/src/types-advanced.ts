@@ -60,3 +60,55 @@ export interface AuditPayload {
   limitations: string;
   controls: AuditControlPayload[];
 }
+
+export interface ReviewHistoryItem {
+  id: string;
+  finding_id: string;
+  reviewer: string;
+  decision: string;
+  reason: string;
+  previous_state: string;
+  created_at: string;
+}
+
+export interface StoredFinding {
+  finding_id: string;
+  run_id: string;
+  snapshot_id: string;
+  control_id: string;
+  control_version: string;
+  period: string;
+  account_code: string | null;
+  classification: string;
+  status: string;
+  observed: string | null;
+  expected: string | null;
+  reason: string;
+  currency: string;
+  evidence_row_ids: string[];
+  dimensions: Record<string, string>;
+  review_state: string;
+  review_history: ReviewHistoryItem[];
+}
+
+export interface StoredAuditRun {
+  run_id: string;
+  snapshot_id: string;
+  input_digest: string;
+  model_version: string;
+  periods: string[];
+  dimension: string | null;
+  control_set_version: string;
+  counts: Record<string, number>;
+  created_at: string;
+  findings: StoredFinding[];
+}
+
+export interface ReviewResult {
+  review_id: string;
+  finding_id: string;
+  review_state: string;
+  review_history: ReviewHistoryItem[];
+  control_status: string;
+  note: string;
+}

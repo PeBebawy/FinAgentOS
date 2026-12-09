@@ -65,6 +65,9 @@ class StubContext:
     def fact_pack(self) -> FactPack:
         return cast(FactPack, object())
 
+    def window_summary(self, *, metric, window):
+        return {"metric": metric, "window": window}
+
 
 def services(context: StubContext) -> ToolServices:
     return ToolServices(
@@ -72,7 +75,7 @@ def services(context: StubContext) -> ToolServices:
     )
 
 
-def test_registry_exposes_exactly_the_eight_documented_tools() -> None:
+def test_registry_exposes_exactly_the_nine_documented_tools() -> None:
     registry = default_registry()
     assert registry.names == (
         "get_pnl",
@@ -82,16 +85,46 @@ def test_registry_exposes_exactly_the_eight_documented_tools() -> None:
         "compare_periods",
         "get_data_quality",
         "get_source_evidence",
+        "get_window_summary",
         "verify_claim",
     )
     manifest = registry.manifest()
-    assert manifest["registry_version"] == "1.0.0"
+    assert manifest["registry_version"] == "1.1.0"
     tools = cast(list[dict[str, object]], manifest["tools"])
     for entry in tools:
         assert entry["read_only"] is True
         assert "handler" not in entry
         limit = entry["max_payload_bytes"]
         assert isinstance(limit, int) and limit >= 1024
+
+
+def test_window_tool_is_typed_and_bounded() -> None:
+    class WindowContext(StubContext):
+        def window_summary(self, *, metric, window):
+            return {
+                "kind": "amount",
+                "metric": metric,
+                "window": window,
+                "metric_identity": "aggregate:pnl:ytd:revenue:2026-01..2026-11:actual_vs_budget",
+                "status": "complete",
+                "complete": True,
+                "actual": "11770",
+            }
+
+    registry = default_registry()
+    result, _ = registry.execute(
+        ToolCall("c1", "get_window_summary", {"metric": "revenue", "window": "ytd"}),
+        services(WindowContext()),
+    )
+    assert result.status is ToolResultStatus.OK
+    assert result.payload["actual"] == "11770"
+
+    refused, _ = registry.execute(
+        ToolCall("c2", "get_window_summary", {"metric": "revenue", "window": "forever"}),
+        services(WindowContext()),
+    )
+    assert refused.status is ToolResultStatus.REJECTED
+    assert refused.error_code == "E_TOOL_INVALID_ARGUMENTS"
 
 
 def test_unknown_tool_is_refused_without_execution() -> None:

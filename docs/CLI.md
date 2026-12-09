@@ -207,6 +207,16 @@ finagentos forecast --actual-batch B --budget-batch B --base 2026-11 \
 finagentos audit controls --actual-batch B --budget-batch B --snapshot-id S \
     --start 2026-11 --end 2026-11 [--dimension cost_centre]
 finagentos audit export ... --out reports/audit-pack.md
+finagentos audit persist --actual-batch B --budget-batch B --snapshot-id S \
+    --start 2026-11 --end 2026-11 [--dimension cost_centre]
+finagentos audit review --workspace W --finding ID \
+    --decision acknowledged|under_investigation|resolved|exception_remaining \
+    --reason "documented explanation" --reviewer controller
+finagentos budget-export --workspace W --snapshot-id S \
+    --start 2026-11 --end 2026-11 --out budget.xlsx
+finagentos budget-import --workspace W --snapshot-id S --file budget.xlsx \
+    --start 2026-11 --end 2026-11 \
+    [--mapping mappings/budget_csv_1.0.0.json] [--batch-id ID] [--csv-out FILE]
 ```
 
 A window that lacks any requested period is reported `partial` with the missing
@@ -214,6 +224,13 @@ periods listed; no subtotal is printed. A forecast assumption file is a JSON
 list of `{"account": "...", "quantity_factor": "1.10", "rate_factor": "1.00"}`.
 Audit findings are deterministic reproductions, not assurance opinions; see
 `docs/B14-B15-ADVANCED-FPA-AUDIT.md`.
+
+`audit persist` writes the immutable finding set (append-only). `audit review`
+appends a human action; it never changes the control outcome and is refused
+across workspaces or for an invalid transition. `budget-export` writes the
+FR-19 workbook; `budget-import` validates it and imports the proposed budget
+rows through the normal pipeline as a new budget dataset. Neither command
+overwrites an actual or a historical snapshot.
 
 ### Static public demo (B13)
 ```

@@ -1,10 +1,19 @@
 # B14/B15 — Advanced FP&A and Audit Intelligence
 
-Status: B14 **PARTIAL** (multi-period, mix, scenario, forecast, audit controls);
-B15 **PARTIAL** (deterministic controls, findings, evidence pack). Cash-flow
-modelling, Excel round-trip, MCP, multi-entity/FX and the review workflow are
-**NOT RUN / OUT OF SCOPE** in this checkpoint. No live model provider was
-called, no capability was published and nothing was committed.
+Status: B14 **PARTIAL** (multi-period, mix, scenario, forecast, audit controls;
+Excel round-trip now implemented as a controlled vertical slice);
+B15 **PARTIAL** (deterministic controls, persisted findings, evidence pack,
+append-only human review). Read-only MCP (FR-23) is **BLOCKED** on an approved
+SDK dependency; MCP draft ingestion (FR-24) is **DEFERRED** with it. Cash-flow
+modelling (FR-22) and multi-entity/FX/statutory packs (FR-25) remain
+**DEFERRED** for owner scope decisions. No live model provider was called, no
+capability was published and nothing was committed.
+
+The follow-up implementation (advanced financial identity, FactPack
+integration, independent recomputation, controlled window tool, Excel
+round-trip, persistent findings and review) is specified in
+`docs/B14-TRUST-INTEGRATION.md`, including the requirement-level acceptance
+matrix.
 
 Upstream: `docs/PRD.md` §4 FR-19–FR-26, §12; `docs/ARCHITECTURE.md` §16–§17
 (B14 = v0.3 Advanced FP&A; B15 = v0.4 Audit Intelligence).
@@ -263,11 +272,19 @@ live provider.
 
 ## 9. Known limitations and release blockers
 
+The follow-up checkpoint implemented advanced FactPack identities and
+verification, persistence, the controlled window tool, the FR-19 Excel
+round-trip and the persistent review workflow. See
+`docs/B14-TRUST-INTEGRATION.md` for the current matrix. The notes below are
+retained because they remain true where not superseded.
+
 1. Aggregate/mix/scenario/forecast identities are not persisted model cells;
-   they cannot yet be cited as verified FactPack claims. Do not expose them to
-   the agent until that layer exists.
-2. No review workflow: a human cannot yet acknowledge or resolve a finding in
-   the product. Findings are reproducible but not workflow-managed.
+   the **monetary, variance and margin** window families are now verifiable
+   FactPack facts, but mix, dataset-scenario and forecast results are not.
+   Do not expose those as verified claims.
+2. Findings and reviews are persisted and append-only; a human can
+   acknowledge, investigate, resolve or record a remaining exception. A
+   resolved review is not a passed control.
 3. Cash flow, Excel round-trip, MCP and multi-entity/FX are unimplemented
    v0.3/v0.4 requirements. They block claiming complete B14/B15.
 4. The synthetic Northwind actuals are sparse in early periods, so strict

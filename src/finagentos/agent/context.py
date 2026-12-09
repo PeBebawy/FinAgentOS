@@ -122,3 +122,7 @@ class FinancialContext(Protocol):
     def fact_pack(self) -> FactPack:
         """Return the authenticated fact pack used for claim verification."""
         ...
+
+    def window_summary(self, *, metric: str, window: str) -> dict[str, object]:
+        """Return one authenticated multi-period result of the bound period."""
+        ...

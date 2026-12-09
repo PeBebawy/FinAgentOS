@@ -7,6 +7,8 @@ route accepts SQL, a filesystem path or a caller-supplied financial value.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -18,7 +20,16 @@ from finagentos.api.deps import get_guard, get_registry
 from finagentos.api.errors import ApiError
 from finagentos.api.security import OperationGuard, WorkspaceRegistry
 from finagentos.api.services import load_snapshot_view
+from finagentos.app.audit_service import (
+    control_set_version,
+    current_state,
+    finding_reviews,
+    persist_report,
+    record_review,
+)
 from finagentos.audit import evidence_pack, run_controls
+from finagentos.audit.review import ReviewTransitionError
+from finagentos.data.records import AuditFindingRecord, AuditReviewRecord
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.money import Money
 from finagentos.kernel import (
@@ -479,15 +490,217 @@ def audit_evidence_route(
     """Return the machine-readable audit-evidence pack."""
     workspace, view = _load(registry, workspace_id, snapshot_id)
     try:
+        from finagentos.data.reader import WorkspaceReader
+
+        reader = WorkspaceReader(workspace)
         report = run_controls(
             view.snapshot,
             snapshot_id=snapshot_id,
             periods=_window(start, end),
             required_dimension=dimension,
         )
+        reviews = {
+            finding.finding_id: [
+                item.to_json() for item in finding_reviews(reader.audit_reviews(finding.finding_id))
+            ]
+            for finding in report.findings
+        }
         return {
             "schema_version": API_SCHEMA_VERSION,
-            "evidence_pack": evidence_pack(report, view.snapshot),
+            "evidence_pack": evidence_pack(report, view.snapshot, reviews=reviews),
         }
     finally:
         workspace.close()
+
+
+class PersistControlsRequest(BaseModel):
+    """The explicit scope of one persisted control run."""
+
+    start: str = Field(pattern=_KEY)
+    end: str = Field(pattern=_KEY)
+    dimension: str | None = Field(default=None, max_length=64)
+    now: str = Field(default="1970-01-01T00:00:00Z", max_length=40)
+
+
+@router.post("/workspaces/{workspace_id}/snapshots/{snapshot_id}/audit-controls/persist")
+def audit_persist_route(
+    workspace_id: str,
+    snapshot_id: str,
+    request: PersistControlsRequest,
+    registry: Annotated[WorkspaceRegistry, Depends(get_registry)],
+    guard: Annotated[OperationGuard, Depends(get_guard)],
+) -> dict[str, Any]:
+    """Run the deterministic controls and persist the immutable finding set."""
+
+    def _run() -> dict[str, Any]:
+        workspace = registry.open(workspace_id)
+        try:
+            from finagentos.data.reader import WorkspaceReader
+            from finagentos.data.writer import WorkspaceWriter
+
+            reader = WorkspaceReader(workspace)
+            writer = WorkspaceWriter(workspace)
+            view = load_snapshot_view(reader, snapshot_id)
+            report = run_controls(
+                view.snapshot,
+                snapshot_id=snapshot_id,
+                periods=_window(request.start, request.end),
+                required_dimension=request.dimension,
+            )
+            run = persist_report(
+                writer,
+                report,
+                workspace_id=workspace_id,
+                dimension=request.dimension,
+                now=request.now,
+            )
+            return {
+                "run_id": run,
+                "findings": len(report.findings),
+                "counts": report.counts,
+                "control_set_version": control_set_version(),
+            }
+        finally:
+            workspace.close()
+
+    with guard.workspace(workspace_id, "audit persist"):
+        payload = _run()
+    return {"schema_version": API_SCHEMA_VERSION, "audit_run": payload}
+
+
+def _review_view(record: AuditFindingRecord, rows: Sequence[AuditReviewRecord]) -> dict[str, Any]:
+    """Return one stored finding with its append-only review history."""
+    history = finding_reviews(rows)
+    return {
+        "finding_id": record.finding_id,
+        "run_id": record.run_id,
+        "snapshot_id": record.snapshot_id,
+        "control_id": record.control_id,
+        "control_version": record.control_version,
+        "period": record.period_id,
+        "account_code": record.account_code,
+        "classification": record.classification,
+        "status": record.status,
+        "observed": record.observed,
+        "expected": record.expected,
+        "reason": record.reason,
+        "currency": record.currency,
+        "evidence_row_ids": json.loads(record.evidence_json),
+        "dimensions": json.loads(record.dimensions_json),
+        "review_state": current_state(rows).value,
+        "review_history": [item.to_json() for item in history],
+    }
+
+
+@router.get("/workspaces/{workspace_id}/snapshots/{snapshot_id}/audit-findings")
+def audit_findings_route(
+    workspace_id: str,
+    snapshot_id: str,
+    registry: Annotated[WorkspaceRegistry, Depends(get_registry)],
+) -> dict[str, Any]:
+    """Return persisted control runs and findings with their review history."""
+    workspace = registry.open(workspace_id, read_only=True)
+    try:
+        from finagentos.data.reader import WorkspaceReader
+
+        reader = WorkspaceReader(workspace)
+        runs = reader.audit_runs(snapshot_id)
+        payload = []
+        for run in runs:
+            findings = [
+                _review_view(record, reader.audit_reviews(record.finding_id))
+                for record in reader.audit_findings(run.id)
+            ]
+            payload.append(
+                {
+                    "run_id": run.id,
+                    "snapshot_id": run.snapshot_id,
+                    "input_digest": run.input_digest,
+                    "model_version": run.model_version,
+                    "periods": json.loads(run.periods_json),
+                    "dimension": run.dimension,
+                    "control_set_version": run.control_set_version,
+                    "counts": json.loads(run.counts_json),
+                    "created_at": run.created_at,
+                    "findings": findings,
+                }
+            )
+        return {"schema_version": API_SCHEMA_VERSION, "audit_runs": payload}
+    finally:
+        workspace.close()
+
+
+class ReviewRequest(BaseModel):
+    """One authorised human review action."""
+
+    decision: str = Field(min_length=1, max_length=40)
+    reason: str = Field(min_length=1, max_length=2000)
+    reviewer: str = Field(min_length=1, max_length=120)
+    now: str = Field(default="1970-01-01T00:00:00Z", max_length=40)
+
+
+@router.post("/workspaces/{workspace_id}/audit-findings/{finding_id}/review")
+def audit_review_route(
+    workspace_id: str,
+    finding_id: str,
+    request: ReviewRequest,
+    registry: Annotated[WorkspaceRegistry, Depends(get_registry)],
+    guard: Annotated[OperationGuard, Depends(get_guard)],
+) -> dict[str, Any]:
+    """Append one authorised review action; never rewrite the finding."""
+
+    def _run() -> dict[str, Any]:
+        workspace = registry.open(workspace_id)
+        try:
+            from finagentos.data.reader import WorkspaceReader
+            from finagentos.data.writer import WorkspaceWriter
+
+            reader = WorkspaceReader(workspace)
+            writer = WorkspaceWriter(workspace)
+            record = reader.audit_finding(finding_id)
+            if record is None:
+                raise ApiError(
+                    message=f"finding {finding_id!r} does not exist",
+                    code="E_UNKNOWN_FINDING",
+                    status_code=404,
+                )
+            allowed = {header.id for header in reader.snapshots()}
+            existing = reader.audit_reviews(finding_id)
+            try:
+                review_id = record_review(
+                    writer,
+                    finding_id=finding_id,
+                    finding_snapshot_id=record.snapshot_id,
+                    allowed_snapshot_ids=tuple(sorted(allowed)),
+                    existing=existing,
+                    decision=request.decision,
+                    reason=request.reason,
+                    reviewer=request.reviewer,
+                    now=request.now,
+                )
+            except LookupError as error:
+                raise ApiError(
+                    message=str(error), code="E_CROSS_WORKSPACE", status_code=404
+                ) from error
+            except (ReviewTransitionError, ValueError) as error:
+                raise ApiError(
+                    message=str(error), code="E_INVALID_REVIEW", status_code=409
+                ) from error
+            history = reader.audit_reviews(finding_id)
+            return {
+                "review_id": review_id,
+                "finding_id": finding_id,
+                "review_state": current_state(history).value,
+                "review_history": [item.to_json() for item in finding_reviews(history)],
+                "control_status": record.status,
+                "note": (
+                    "The deterministic control outcome is unchanged. A resolved review "
+                    "does not convert a failed control into a passed control."
+                ),
+            }
+        finally:
+            workspace.close()
+
+    with guard.workspace(workspace_id, "audit review"):
+        payload = _run()
+    return {"schema_version": API_SCHEMA_VERSION, "review": payload}

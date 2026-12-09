@@ -526,6 +526,7 @@ def build_management_report(
     claims: Sequence[FinancialClaim] = (),
     verification: VerificationResult | None = None,
     ledger_entries: Sequence[LedgerEntry] = (),
+    accepted_fact_pack_digests: Sequence[str] = (),
     quality_reports: Mapping[str, QualityReport] | None = None,
     data_quality_rows: Sequence[DataQualityRow] = (),
     title: str = "Management Report",
@@ -577,10 +578,11 @@ def build_management_report(
             "verified against; a report never places claims beside unrelated values"
         )
     if ledger_entries and fact_pack is not None:
+        accepted = {fact_pack.digest, *accepted_fact_pack_digests}
         for entry in ledger_entries:
             verdict = entry.original_verdict
             if (
-                verdict.fact_pack_digest != fact_pack.digest
+                verdict.fact_pack_digest not in accepted
                 or verdict.snapshot_id != fact_pack.snapshot_id
             ):
                 raise ReportError(

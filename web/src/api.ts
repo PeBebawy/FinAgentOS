@@ -14,7 +14,7 @@ import type {
   VariancePayload,
   WorkspaceSummary,
 } from "./types";
-import type { AggregatePayload, AuditPayload } from "./types-advanced";
+import type { AggregatePayload, AuditPayload, ReviewResult, StoredAuditRun } from "./types-advanced";
 
 const BASE = "/api/v1";
 let token: string | null = null;
@@ -157,6 +157,30 @@ export const api = {
   auditControls: (workspaceId: string, snapshotId: string, params: { start: string; end: string }) =>
     request<{ audit: AuditPayload }>(
       `/workspaces/${encodeURIComponent(workspaceId)}/snapshots/${encodeURIComponent(snapshotId)}/audit-controls${qs(params)}`,
+    ),
+  persistAuditControls: (
+    workspaceId: string,
+    snapshotId: string,
+    body: { start: string; end: string; dimension?: string | null; now: string },
+  ) =>
+    request<{ audit_run: { run_id: string; findings: number } }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/snapshots/${encodeURIComponent(snapshotId)}/audit-controls/persist`,
+      { method: "POST", body: JSON.stringify(body) },
+      true,
+    ),
+  auditFindings: (workspaceId: string, snapshotId: string) =>
+    request<{ audit_runs: StoredAuditRun[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/snapshots/${encodeURIComponent(snapshotId)}/audit-findings`,
+    ),
+  reviewFinding: (
+    workspaceId: string,
+    findingId: string,
+    body: { decision: string; reason: string; reviewer: string; now: string },
+  ) =>
+    request<{ review: ReviewResult }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/audit-findings/${encodeURIComponent(findingId)}/review`,
+      { method: "POST", body: JSON.stringify(body) },
+      true,
     ),
   variance: (workspaceId: string, snapshotId: string, period: string) =>
     request<{ variance: VariancePayload }>(

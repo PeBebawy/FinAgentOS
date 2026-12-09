@@ -12,6 +12,10 @@ from __future__ import annotations
 import dataclasses
 
 __all__ = [
+    "AdvancedWindowRecord",
+    "AuditFindingRecord",
+    "AuditReviewRecord",
+    "AuditRunRecord",
     "CellLineage",
     "ChangeEntry",
     "ClaimRecord",
@@ -166,4 +170,83 @@ class ClaimReviewRecord:
     reviewer: str
     decision: str
     reason: str
+    created_at: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AdvancedWindowRecord:
+    """One persisted derived window result, bound to a verified snapshot.
+
+    ``result_digest`` is the canonical digest of the economic content; it is
+    recomputable from the snapshot inputs and is never trusted on its own.
+    """
+
+    snapshot_id: str
+    result_id: str
+    window_type: str
+    window_token: str
+    metric_identity: str
+    metric: str
+    kind: str
+    status: str
+    currency: str
+    actual_label: str
+    comparison_label: str
+    source_digest: str
+    result_digest: str
+    value_text: str
+    comparison_text: str
+    variation_text: str
+    ratio_text: str
+    created_at: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AuditRunRecord:
+    """One persisted deterministic control run."""
+
+    id: str
+    workspace_id: str
+    snapshot_id: str
+    input_digest: str
+    model_version: str
+    periods_json: str
+    dimension: str | None
+    control_set_version: str
+    counts_json: str
+    created_at: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AuditFindingRecord:
+    """One immutable deterministic finding."""
+
+    finding_id: str
+    run_id: str
+    snapshot_id: str
+    input_digest: str
+    control_id: str
+    control_version: str
+    period_id: str
+    account_code: str | None
+    classification: str
+    status: str
+    observed: str | None
+    expected: str | None
+    reason: str
+    currency: str
+    evidence_json: str
+    dimensions_json: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AuditReviewRecord:
+    """One append-only human review action on an audit finding."""
+
+    id: str
+    finding_id: str
+    reviewer: str
+    decision: str
+    reason: str
+    previous_state: str
     created_at: str

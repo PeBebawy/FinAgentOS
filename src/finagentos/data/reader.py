@@ -24,6 +24,10 @@ from typing import ClassVar
 
 from finagentos.data.errors import SnapshotIntegrityError
 from finagentos.data.records import (
+    AdvancedWindowRecord,
+    AuditFindingRecord,
+    AuditReviewRecord,
+    AuditRunRecord,
     CellLineage,
     ChangeEntry,
     ClaimRecord,
@@ -307,6 +311,90 @@ class WorkspaceReader:
             (claim_id,),
         ).fetchall()
         return [ClaimReviewRecord(*row) for row in rows]
+
+    # -- derived window results and audit trail -----------------------------
+
+    _WINDOW_COLUMNS: ClassVar[str] = (
+        "snapshot_id, result_id, window_type, window_token, metric_identity, metric, "
+        "kind, status, currency, actual_label, comparison_label, source_digest, "
+        "result_digest, value_text, comparison_text, variation_text, ratio_text, created_at"
+    )
+
+    def window_results(self, snapshot_id: str) -> list[AdvancedWindowRecord]:
+        """Return persisted advanced window results of one snapshot."""
+        rows = self._connection.execute(
+            f"SELECT {self._WINDOW_COLUMNS} FROM advanced_window_result "
+            "WHERE snapshot_id = ? ORDER BY metric_identity, window_type",
+            (snapshot_id,),
+        ).fetchall()
+        return [AdvancedWindowRecord(*row) for row in rows]
+
+    def window_result(self, snapshot_id: str, metric_identity: str) -> AdvancedWindowRecord | None:
+        """Return one persisted window result by its metric identity."""
+        row = self._connection.execute(
+            f"SELECT {self._WINDOW_COLUMNS} FROM advanced_window_result "
+            "WHERE snapshot_id = ? AND metric_identity = ?",
+            (snapshot_id, metric_identity),
+        ).fetchone()
+        return AdvancedWindowRecord(*row) if row is not None else None
+
+    _AUDIT_RUN_COLUMNS: ClassVar[str] = (
+        "id, workspace_id, snapshot_id, input_digest, model_version, periods_json, "
+        "dimension, control_set_version, counts_json, created_at"
+    )
+
+    def audit_runs(self, snapshot_id: str | None = None) -> list[AuditRunRecord]:
+        """Return persisted control runs, optionally for one snapshot."""
+        if snapshot_id is None:
+            rows = self._connection.execute(
+                f"SELECT {self._AUDIT_RUN_COLUMNS} FROM audit_run ORDER BY created_at, id"
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                f"SELECT {self._AUDIT_RUN_COLUMNS} FROM audit_run WHERE snapshot_id = ? "
+                "ORDER BY created_at, id",
+                (snapshot_id,),
+            ).fetchall()
+        return [AuditRunRecord(*row) for row in rows]
+
+    def audit_run(self, run_id: str) -> AuditRunRecord | None:
+        """Return one persisted control run, or ``None``."""
+        row = self._connection.execute(
+            f"SELECT {self._AUDIT_RUN_COLUMNS} FROM audit_run WHERE id = ?", (run_id,)
+        ).fetchone()
+        return AuditRunRecord(*row) if row is not None else None
+
+    _AUDIT_FINDING_COLUMNS: ClassVar[str] = (
+        "finding_id, run_id, snapshot_id, input_digest, control_id, control_version, "
+        "period_id, account_code, classification, status, observed, expected, reason, "
+        "currency, evidence_json, dimensions_json"
+    )
+
+    def audit_findings(self, run_id: str) -> list[AuditFindingRecord]:
+        """Return the immutable findings of one control run."""
+        rows = self._connection.execute(
+            f"SELECT {self._AUDIT_FINDING_COLUMNS} FROM audit_finding WHERE run_id = ? "
+            "ORDER BY control_id, period_id, finding_id",
+            (run_id,),
+        ).fetchall()
+        return [AuditFindingRecord(*row) for row in rows]
+
+    def audit_finding(self, finding_id: str) -> AuditFindingRecord | None:
+        """Return one immutable finding, or ``None``."""
+        row = self._connection.execute(
+            f"SELECT {self._AUDIT_FINDING_COLUMNS} FROM audit_finding WHERE finding_id = ?",
+            (finding_id,),
+        ).fetchone()
+        return AuditFindingRecord(*row) if row is not None else None
+
+    def audit_reviews(self, finding_id: str) -> list[AuditReviewRecord]:
+        """Return the append-only review history of one finding."""
+        rows = self._connection.execute(
+            "SELECT id, finding_id, reviewer, decision, reason, previous_state, created_at "
+            "FROM audit_review WHERE finding_id = ? ORDER BY created_at, id",
+            (finding_id,),
+        ).fetchall()
+        return [AuditReviewRecord(*row) for row in rows]
 
     # -- change log --------------------------------------------------------
 

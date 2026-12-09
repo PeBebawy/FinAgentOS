@@ -136,6 +136,8 @@ class AggregateMargin:
     denominator_actual: Money | None
     denominator_comparison: Money | None
     lineage_row_ids: tuple[str, ...]
+    lineage_batch_ids: tuple[str, ...]
+    lineage_source_sha256s: tuple[str, ...]
     model_version: str
 
 
@@ -461,6 +463,8 @@ def aggregate_margin(
     actual_missing: list[str] = []
     comparison_missing: list[str] = []
     rows: set[str] = set()
+    batches: set[str] = set()
+    sha256s: set[str] = set()
     any_actual = False
     any_comparison = False
 
@@ -487,6 +491,8 @@ def aggregate_margin(
                 AccountType.OPEX.value,
             ):
                 rows.update(line.lineage_row_ids)
+                batches.update(line.lineage_batch_ids)
+                sha256s.update(line.lineage_source_sha256s)
 
     actual_ratio: decimal.Decimal | None = None
     comparison_ratio: decimal.Decimal | None = None
@@ -556,5 +562,7 @@ def aggregate_margin(
             Money(denominator_comparison, currency) if not comparison_missing else None
         ),
         lineage_row_ids=tuple(sorted(rows)),
+        lineage_batch_ids=tuple(sorted(batches)),
+        lineage_source_sha256s=tuple(sorted(sha256s)),
         model_version=snapshot.model_version,
     )

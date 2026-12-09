@@ -86,10 +86,13 @@ from finagentos.kernel.pnl import (
     revenue_variance,
 )
 from finagentos.kernel.scenario import (
+    ModelVersionComparison,
+    ModelVersionLine,
     ScenarioComparison,
     ScenarioLine,
     ScenarioStatus,
     compare_datasets,
+    compare_model_versions,
 )
 from finagentos.kernel.snapshot import (
     DATASET_KIND_ACTUAL,
@@ -149,6 +152,8 @@ __all__ = [
     "MixAccount",
     "MixAnalysis",
     "MixStatus",
+    "ModelVersionComparison",
+    "ModelVersionLine",
     "PnlLine",
     "PnlStatement",
     "RankingStatus",
@@ -164,6 +169,7 @@ __all__ = [
     "articulation_residual",
     "build_snapshot",
     "compare_datasets",
+    "compare_model_versions",
     "contributions",
     "decompose",
     "decomposition_lines",

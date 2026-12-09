@@ -19,6 +19,7 @@ from finagentos.app.recompute import RecomputeStatus, recompute_snapshot
 from finagentos.data.errors import SnapshotIntegrityError
 from finagentos.data.reader import WorkspaceReader
 from finagentos.data.records import ModelCellRecord
+from finagentos.data.schema import CURRENT_SCHEMA_VERSION
 from finagentos.data.snapshots import (
     CELLS_FILE,
     digest_matches_stored,
@@ -154,7 +155,7 @@ def test_v3_snapshot_recompute_still_matches(workspace) -> None:
     reader = WorkspaceReader(workspace)
     header = reader.snapshot(computed.snapshot_id)
     assert header is not None
-    assert recorded_data_schema_version(header.schema_versions_json) == 3
+    assert recorded_data_schema_version(header.schema_versions_json) == CURRENT_SCHEMA_VERSION
 
     result = recompute_snapshot(workspace, computed.snapshot_id)
     assert result.status is RecomputeStatus.MATCH

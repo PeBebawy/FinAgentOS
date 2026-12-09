@@ -23,9 +23,8 @@ from typing import Final
 
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.context import WORKING_PRECISION
-from finagentos.domain.errors import DomainError
-from finagentos.domain.periods import Period
 from finagentos.domain.serialization import canonical_json_bytes, sha256_hexdigest
+from finagentos.domain.windows import validate_period_token
 from finagentos.verify.claims import (
     ComparisonBasis,
     ComparisonIdentity,
@@ -143,10 +142,7 @@ class FactCell:
         if self.account_id is not None:
             _non_empty(self.account_id, "account id")
         _non_empty(self.period, "period")
-        try:
-            Period.from_key(self.period)
-        except DomainError as error:
-            raise ValueError(f"period is not a valid YYYY-MM key: {self.period!r}") from error
+        validate_period_token(self.period, "period")
         _currency_code(self.currency)
         if not isinstance(self.unit, Unit):
             raise ValueError("unit must be a Unit")

@@ -39,8 +39,13 @@ def _rows_by_id(snapshot: Snapshot) -> dict[str, KernelRow]:
     return {row.row_id: row for dataset in snapshot.datasets for row in dataset.rows}
 
 
-def _finding_payload(finding: AuditFinding, rows: dict[str, KernelRow]) -> dict[str, Any]:
-    """Return one finding with its bound evidence rows."""
+def _finding_payload(
+    finding: AuditFinding,
+    rows: dict[str, KernelRow],
+    reviews: dict[str, list[dict[str, str]]],
+) -> dict[str, Any]:
+    """Return one finding with its bound evidence rows and review history."""
+    history = reviews.get(finding.finding_id, [])
     return {
         "finding_id": finding.finding_id,
         "control_id": finding.control_id,
@@ -60,18 +65,39 @@ def _finding_payload(finding: AuditFinding, rows: dict[str, KernelRow]) -> dict[
             _row_payload(rows[row_id]) for row_id in finding.evidence_row_ids if row_id in rows
         ],
         "evidence_missing": [row_id for row_id in finding.evidence_row_ids if row_id not in rows],
+        "review_state": history[-1]["decision"] if history else "unreviewed",
+        "human_review": history,
+        "review_attribution": (
+            "reviewer labels are local and unauthenticated; the local application "
+            "token authorises the operation"
+        ),
     }
 
 
-def evidence_pack(report: AuditReport, snapshot: Snapshot) -> dict[str, Any]:
-    """Build the machine-readable audit-evidence pack."""
+def evidence_pack(
+    report: AuditReport,
+    snapshot: Snapshot,
+    *,
+    reviews: dict[str, list[dict[str, str]]] | None = None,
+) -> dict[str, Any]:
+    """Build the machine-readable audit-evidence pack.
+
+    ``reviews`` carries the append-only human review history keyed by finding
+    id.  The pack records the review state separately from the deterministic
+    control classification; it never merges the two.
+    """
     if report.input_digest != _digest(snapshot):
         raise ValueError("the report does not belong to this snapshot digest")
     rows = _rows_by_id(snapshot)
+    history = reviews or {}
     return {
         "kind": "finagentos.audit_evidence_pack",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "banner": _BANNER,
+        "attestation": (
+            "Content digests provide integrity, not authenticity. This pack is not "
+            "signed, not externally timestamped and not a statutory audit file."
+        ),
         "snapshot_id": report.snapshot_id,
         "input_digest": report.input_digest,
         "model_version": report.model_version,
@@ -100,11 +126,13 @@ def evidence_pack(report: AuditReport, snapshot: Snapshot) -> dict[str, Any]:
                 "status": control.status.value,
                 "evaluated": control.evaluated,
                 "unavailable_reason": control.unavailable_reason or "",
-                "findings": [_finding_payload(finding, rows) for finding in control.findings],
+                "findings": [
+                    _finding_payload(finding, rows, history) for finding in control.findings
+                ],
             }
             for control in report.controls
         ],
-        "findings": [_finding_payload(finding, rows) for finding in report.findings],
+        "findings": [_finding_payload(finding, rows, history) for finding in report.findings],
         "counts": report.counts,
     }
 
@@ -146,6 +174,9 @@ def evidence_pack_markdown(report: AuditReport, snapshot: Snapshot) -> str:
     if not report.findings:
         lines.append("No findings.")
     for finding in report.findings:
+        payload = next(
+            item for item in pack["findings"] if item["finding_id"] == finding.finding_id
+        )
         lines.extend(
             [
                 f"### {finding.control_id} — {finding.classification.value}",
@@ -157,8 +188,14 @@ def evidence_pack_markdown(report: AuditReport, snapshot: Snapshot) -> str:
                 f"- Expected: {finding.expected or 'n/a'}",
                 f"- Reason: {finding.reason}",
                 f"- Evidence rows: {', '.join(finding.evidence_row_ids) or 'none'}",
-                "",
+                f"- Human review state: {payload['review_state']}",
             ]
         )
+        for review in payload["human_review"]:
+            lines.append(
+                f"  - {review['created_at']} {review['reviewer']}: "
+                f"{review['decision']} — {review['reason']}"
+            )
+        lines.append("")
     lines.extend(["## Limitations", "", report.limitations, ""])
     return "\n".join(lines)

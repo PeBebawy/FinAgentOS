@@ -101,7 +101,7 @@ def test_read_only_open_refuses_a_snapshot_before_migration(demo, tmp_path: Path
     copy_root = tmp_path / "old"
     shutil.copytree(demo.workspace_root, copy_root)
     workspace = open_workspace(copy_root)
-    workspace.connection.execute("DELETE FROM schema_migrations WHERE version = 3")
+    workspace.connection.execute("DELETE FROM schema_migrations WHERE version = 4")
     workspace.connection.commit()
     workspace.close()
     from finagentos.data.errors import SchemaVersionError

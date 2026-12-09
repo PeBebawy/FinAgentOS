@@ -711,6 +711,200 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         return 0
 
 
+def _cmd_audit_persist(args: argparse.Namespace) -> int:
+    """Persist one deterministic control run and its immutable findings."""
+    from finagentos.app.audit_service import control_set_version, persist_report
+
+    with _open(args) as workspace:
+        writer = WorkspaceWriter(workspace)
+        snapshot = _snapshot(args, workspace)
+        report = run_controls(
+            snapshot,
+            snapshot_id=args.snapshot_id,
+            periods=period_window(args.start, args.end),
+            required_dimension=args.dimension,
+        )
+        run = persist_report(
+            writer,
+            report,
+            workspace_id=workspace.root.name,
+            dimension=args.dimension,
+            now=args.now,
+        )
+        payload = {
+            "run_id": run,
+            "snapshot_id": report.snapshot_id,
+            "findings": len(report.findings),
+            "counts": report.counts,
+            "control_set_version": control_set_version(),
+        }
+    _emit(
+        args,
+        "audit.persist",
+        payload,
+        [f"Run: {run}", f"Findings: {len(report.findings)}"],
+    )
+    return 0
+
+
+def _cmd_audit_review(args: argparse.Namespace) -> int:
+    """Append one authorised human review action to a stored finding."""
+    from finagentos.app.audit_service import (
+        current_state,
+        finding_reviews,
+        record_review,
+    )
+
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        writer = WorkspaceWriter(workspace)
+        record = reader.audit_finding(args.finding)
+        if record is None:
+            raise ValidationFailure(f"unknown audit finding {args.finding!r}")
+        allowed = tuple(sorted({header.id for header in reader.snapshots()}))
+        existing = reader.audit_reviews(args.finding)
+        review_id = record_review(
+            writer,
+            finding_id=args.finding,
+            finding_snapshot_id=record.snapshot_id,
+            allowed_snapshot_ids=allowed,
+            existing=existing,
+            decision=args.decision,
+            reason=args.reason,
+            reviewer=args.reviewer,
+            now=args.now,
+        )
+        history = reader.audit_reviews(args.finding)
+        payload = {
+            "review_id": review_id,
+            "finding_id": args.finding,
+            "review_state": current_state(history).value,
+            "control_status": record.status,
+            "review_history": [item.to_json() for item in finding_reviews(history)],
+            "note": (
+                "The deterministic control outcome is unchanged; a resolved review "
+                "is not a passed control."
+            ),
+        }
+    _emit(
+        args,
+        "audit.review",
+        payload,
+        [f"Finding {args.finding}: {payload['review_state']} (control: {record.status})"],
+    )
+    return 0
+
+
+def _cmd_budget_export(args: argparse.Namespace) -> int:
+    """Export the FR-19 budget/variance workbook for a persisted snapshot."""
+    from finagentos.kernel.snapshot import snapshot_from_reader
+    from finagentos.report.budget_workbook import export_budget_workbook
+
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        header = reader.snapshot(args.snapshot_id)
+        if header is None:
+            raise ValidationFailure(f"unknown snapshot {args.snapshot_id!r}")
+        reader.verify_snapshot(args.snapshot_id)
+        manifest = json.loads(header.manifest_json)
+        datasets = (manifest.get("input") or {}).get("datasets")
+        if not isinstance(datasets, dict) or not datasets:
+            raise ValidationFailure("the snapshot does not record its datasets")
+        snapshot = snapshot_from_reader(reader, dataset_batches=datasets)
+        periods = period_window(args.start, args.end)
+        summary = export_budget_workbook(
+            snapshot,
+            periods=periods,
+            workspace_id=workspace.root.name,
+            snapshot_id=args.snapshot_id,
+            output=Path(args.out),
+            state_digest=header.state_digest,
+        )
+    _emit(
+        args,
+        "budget-export",
+        summary,
+        [
+            f"Workbook: {summary['path']}",
+            f"Rows: {summary['rows']}",
+            f"Window: {periods[0]}..{periods[-1]}",
+        ],
+    )
+    return 0
+
+
+def _cmd_budget_import(args: argparse.Namespace) -> int:
+    """Validate a budget workbook and import its proposed rows as a new dataset."""
+    from finagentos.ingest.mapping import load_mapping
+    from finagentos.ingest.pipeline import import_source
+    from finagentos.report.budget_workbook import read_budget_workbook, write_budget_csv
+
+    source = Path(args.file)
+    if not source.is_file():
+        raise UsageError(f"workbook {source} does not exist")
+    mapping = load_mapping(Path(args.mapping))
+    if mapping.kind != "budget":
+        raise UsageError("the mapping must declare budget data")
+    periods = period_window(args.start, args.end)
+    csv_path = Path(args.csv_out) if args.csv_out else source.with_suffix(".budget.csv")
+    with _open(args) as workspace:
+        reader = WorkspaceReader(workspace)
+        writer = WorkspaceWriter(workspace)
+        header = reader.snapshot(args.snapshot_id)
+        if header is None:
+            raise ValidationFailure(f"unknown snapshot {args.snapshot_id!r}")
+        reader.verify_snapshot(args.snapshot_id)
+        accounts = reader.accounts()
+        config = reader.workspace_config()
+        proposal = read_budget_workbook(
+            source,
+            workspace_id=workspace.root.name,
+            snapshot_id=args.snapshot_id,
+            currency=config.currency.code,
+            account_codes=[account.code for account in accounts],
+            leaf_accounts=[account.code for account in accounts if not account.derived],
+            derived_accounts=[account.code for account in accounts if account.derived],
+            allowed_periods=periods,
+            exponent=config.currency.exponent,
+        )
+        write_budget_csv(proposal, csv_path)
+        batch_id = args.batch_id or f"budget-excel-{_file_sha256(source)[:12]}"
+        outcome = import_source(
+            reader,
+            writer,
+            csv_path,
+            mapping,
+            batch_id=batch_id,
+            actor=args.actor,
+            now=args.now,
+        )
+        payload = {
+            "proposal": {
+                "workspace_id": proposal.workspace_id,
+                "snapshot_id": proposal.snapshot_id,
+                "row_count": len(proposal.rows),
+                "periods": list(proposal.periods),
+            },
+            "csv_path": str(csv_path),
+            "batch_id": None if outcome.batch is None else outcome.batch.id,
+            "committed": outcome.committed,
+            "rows_written": outcome.rows_written,
+            "quality": {str(key): value for key, value in outcome.report.summary().items()},
+            "limitations": proposal.to_json()["limitations"],
+        }
+    _emit(
+        args,
+        "budget-import",
+        payload,
+        [
+            f"Proposed rows: {len(proposal.rows)}",
+            f"Batch: {payload['batch_id'] or 'not committed'}",
+            f"Rows written: {payload['rows_written']}",
+        ],
+    )
+    return 0 if outcome.committed else 1
+
+
 def _cmd_pnl(args: argparse.Namespace) -> int:
     """Print the P&L statement of one period."""
     with _open(args) as workspace:
@@ -1605,6 +1799,31 @@ def _build_parser() -> argparse.ArgumentParser:
         cmd.add_argument("--batch-id", default=None, help="explicit batch id")
         cmd.set_defaults(handler=_cmd_import)
 
+    budget_export = sub.add_parser(
+        "budget-export",
+        help="export the FR-19 budget/variance workbook",
+        parents=[common],
+    )
+    budget_export.add_argument("--snapshot-id", required=True)
+    budget_export.add_argument("--start", required=True)
+    budget_export.add_argument("--end", required=True)
+    budget_export.add_argument("--out", required=True)
+    budget_export.set_defaults(handler=_cmd_budget_export)
+
+    budget_import = sub.add_parser(
+        "budget-import",
+        help="validate and import a budget workbook as a new dataset",
+        parents=[common],
+    )
+    budget_import.add_argument("--snapshot-id", required=True)
+    budget_import.add_argument("--file", required=True)
+    budget_import.add_argument("--start", required=True)
+    budget_import.add_argument("--end", required=True)
+    budget_import.add_argument("--mapping", default="mappings/budget_csv_1.0.0.json")
+    budget_import.add_argument("--batch-id", default=None)
+    budget_import.add_argument("--csv-out", default=None)
+    budget_import.set_defaults(handler=_cmd_budget_import)
+
     validate_batch = sub.add_parser(
         "validate", help="show one batch's validation", parents=[common]
     )
@@ -1696,6 +1915,35 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "export":
             command.add_argument("--out", required=True)
         command.set_defaults(handler=_cmd_audit)
+
+    audit_persist = audit_sub.add_parser(
+        "persist", help="persist findings and the control run", parents=[common]
+    )
+    audit_persist.add_argument("--actual-batch", required=True)
+    audit_persist.add_argument("--budget-batch", required=True)
+    audit_persist.add_argument("--snapshot-id", required=True)
+    audit_persist.add_argument("--start", required=True)
+    audit_persist.add_argument("--end", required=True)
+    audit_persist.add_argument("--dimension", default=None)
+    audit_persist.set_defaults(handler=_cmd_audit_persist)
+
+    audit_review = audit_sub.add_parser(
+        "review", help="record an authorised review action", parents=[common]
+    )
+    audit_review.add_argument("--finding", required=True)
+    audit_review.add_argument(
+        "--decision",
+        required=True,
+        choices=(
+            "acknowledged",
+            "under_investigation",
+            "resolved",
+            "exception_remaining",
+        ),
+    )
+    audit_review.add_argument("--reason", required=True)
+    audit_review.add_argument("--reviewer", required=True)
+    audit_review.set_defaults(handler=_cmd_audit_review)
 
     drivers = sub.add_parser(
         "drivers", help="contribution and decomposition views", parents=[common]

@@ -29,7 +29,13 @@ from finagentos.data.errors import (
     ConstraintViolationError,
     DuplicateImportError,
 )
-from finagentos.data.records import ImportBatchRecord, ModelCellRecord
+from finagentos.data.records import (
+    AdvancedWindowRecord,
+    AuditFindingRecord,
+    AuditRunRecord,
+    ImportBatchRecord,
+    ModelCellRecord,
+)
 from finagentos.data.snapshots import state_digest, write_snapshot_files
 from finagentos.data.workspace import Workspace
 from finagentos.domain.accounts import Account
@@ -649,6 +655,199 @@ class WorkspaceWriter:
                 now=now,
                 operation="append_claim_review",
                 entity="claim_review",
+                entity_ids=[review_id],
+            )
+        return review_id
+
+    # -- derived window results and audit trail -----------------------------
+
+    def record_window_results(
+        self,
+        records: Sequence[AdvancedWindowRecord],
+        *,
+        actor: str,
+        now: str,
+    ) -> int:
+        """Persist derived advanced window results for a verified snapshot.
+
+        A result is idempotent per ``(snapshot_id, metric_identity)``: the
+        same economic content already recorded is not written twice, and a
+        different digest for the same identity is refused rather than
+        overwritten (the table is append-only).
+        """
+        written = 0
+        with self.transaction():
+            for record in records:
+                existing = self._connection.execute(
+                    "SELECT result_digest FROM advanced_window_result "
+                    "WHERE snapshot_id = ? AND result_id = ?",
+                    (record.snapshot_id, record.result_id),
+                ).fetchone()
+                if existing is not None:
+                    if existing[0] != record.result_digest:
+                        raise ConstraintViolationError(
+                            f"advanced result {record.result_id!r} already exists with a "
+                            "different digest; derived results are append-only"
+                        )
+                    continue
+                self._execute(
+                    "INSERT INTO advanced_window_result (snapshot_id, result_id, window_type, "
+                    "window_token, metric_identity, metric, kind, status, currency, "
+                    "actual_label, comparison_label, source_digest, result_digest, "
+                    "value_text, comparison_text, variation_text, ratio_text, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        record.snapshot_id,
+                        record.result_id,
+                        record.window_type,
+                        record.window_token,
+                        record.metric_identity,
+                        record.metric,
+                        record.kind,
+                        record.status,
+                        record.currency,
+                        record.actual_label,
+                        record.comparison_label,
+                        record.source_digest,
+                        record.result_digest,
+                        record.value_text,
+                        record.comparison_text,
+                        record.variation_text,
+                        record.ratio_text,
+                        record.created_at,
+                    ),
+                    actor=actor,
+                    now=now,
+                    operation="record_window_result",
+                    entity="advanced_window_result",
+                    entity_ids=[f"{record.snapshot_id}/{record.result_id}"],
+                )
+                written += 1
+        return written
+
+    def record_audit_run(
+        self,
+        run: AuditRunRecord,
+        findings: Sequence[AuditFindingRecord],
+        *,
+        actor: str,
+        now: str,
+    ) -> str:
+        """Persist one control run and its immutable findings.
+
+        Re-recording an identical run and finding set is idempotent; a
+        different finding under an existing id is refused.  Findings are
+        never updated, so a review cannot rewrite the control outcome.
+        """
+        with self.transaction():
+            existing = self._connection.execute(
+                "SELECT input_digest, periods_json, dimension FROM audit_run WHERE id = ?",
+                (run.id,),
+            ).fetchone()
+            if existing is None:
+                self._execute(
+                    "INSERT INTO audit_run (id, workspace_id, snapshot_id, input_digest, "
+                    "model_version, periods_json, dimension, control_set_version, "
+                    "counts_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        run.id,
+                        run.workspace_id,
+                        run.snapshot_id,
+                        run.input_digest,
+                        run.model_version,
+                        run.periods_json,
+                        run.dimension,
+                        run.control_set_version,
+                        run.counts_json,
+                        run.created_at,
+                    ),
+                    actor=actor,
+                    now=now,
+                    operation="record_audit_run",
+                    entity="audit_run",
+                    entity_ids=[run.id],
+                )
+            elif (
+                existing[0] != run.input_digest
+                or existing[1] != run.periods_json
+                or existing[2] != run.dimension
+            ):
+                raise ConstraintViolationError(
+                    f"audit run {run.id!r} already exists with different scope; "
+                    "control runs are append-only"
+                )
+            for finding in findings:
+                existing_finding = self._connection.execute(
+                    "SELECT input_digest, classification, observed, expected "
+                    "FROM audit_finding WHERE finding_id = ?",
+                    (finding.finding_id,),
+                ).fetchone()
+                if existing_finding is not None:
+                    if (
+                        existing_finding[0] != finding.input_digest
+                        or existing_finding[1] != finding.classification
+                        or existing_finding[2] != finding.observed
+                        or existing_finding[3] != finding.expected
+                    ):
+                        raise ConstraintViolationError(
+                            f"audit finding {finding.finding_id!r} already exists with "
+                            "different content; findings are append-only"
+                        )
+                    continue
+                self._execute(
+                    "INSERT INTO audit_finding (finding_id, run_id, snapshot_id, "
+                    "input_digest, control_id, control_version, period_id, account_code, "
+                    "classification, status, observed, expected, reason, currency, "
+                    "evidence_json, dimensions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                    "?, ?, ?, ?, ?, ?)",
+                    (
+                        finding.finding_id,
+                        finding.run_id,
+                        finding.snapshot_id,
+                        finding.input_digest,
+                        finding.control_id,
+                        finding.control_version,
+                        finding.period_id,
+                        finding.account_code,
+                        finding.classification,
+                        finding.status,
+                        finding.observed,
+                        finding.expected,
+                        finding.reason,
+                        finding.currency,
+                        finding.evidence_json,
+                        finding.dimensions_json,
+                    ),
+                    actor=actor,
+                    now=now,
+                    operation="record_audit_finding",
+                    entity="audit_finding",
+                    entity_ids=[finding.finding_id],
+                )
+        return run.id
+
+    def append_audit_review(
+        self,
+        *,
+        review_id: str,
+        finding_id: str,
+        reviewer: str,
+        decision: str,
+        reason: str,
+        previous_state: str,
+        actor: str,
+        now: str,
+    ) -> str:
+        """Append one human review action; the finding itself never changes."""
+        with self.transaction():
+            self._execute(
+                "INSERT INTO audit_review (id, finding_id, reviewer, decision, reason, "
+                "previous_state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (review_id, finding_id, reviewer, decision, reason, previous_state, now),
+                actor=actor,
+                now=now,
+                operation="append_audit_review",
+                entity="audit_review",
                 entity_ids=[review_id],
             )
         return review_id

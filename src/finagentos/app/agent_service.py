@@ -30,6 +30,7 @@ from finagentos.data.snapshots import digest_matches_stored, recorded_data_schem
 from finagentos.data.workspace import Workspace, open_read_only_workspace, open_workspace
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.money import Money
+from finagentos.domain.periods import FiscalCalendar
 from finagentos.kernel.contributions import Contribution, contributions
 from finagentos.kernel.decomposition import decompose
 from finagentos.kernel.errors import KernelError
@@ -37,8 +38,12 @@ from finagentos.kernel.period_compare import PeriodComparison, compare_actual
 from finagentos.kernel.pnl import LineKind, PnlLine, PnlStatement, pnl_lines
 from finagentos.kernel.snapshot import Snapshot, snapshot_from_reader
 from finagentos.kernel.variance import VarianceLine, variance_lines
+from finagentos.verify.advanced import (
+    UnsupportedWindowError,
+    fact_pack_from_snapshot_with_advanced,
+    window_summary_payload,
+)
 from finagentos.verify.fact_pack import FactPack
-from finagentos.verify.fact_pack_builder import fact_pack_from_snapshot
 from finagentos.verify.ledger import ClaimLedger
 
 __all__ = [
@@ -65,6 +70,7 @@ class WorkspaceAgentContext(FinancialContext):
     _datasets: dict[str, str]
     _cell_count: int
     _available_periods: tuple[str, ...]
+    _calendar: FiscalCalendar
 
     # -- binding -----------------------------------------------------------
 
@@ -133,6 +139,31 @@ class WorkspaceAgentContext(FinancialContext):
     def fact_pack(self) -> FactPack:
         """Return the authenticated fact pack."""
         return self._fact_pack
+
+    def window_summary(self, *, metric: str, window: str) -> dict[str, object]:
+        """Return one authenticated multi-period result of the bound period.
+
+        The exact fact cells the result would be claimed against must exist in
+        the authenticated pack; otherwise the window is unsupported and no
+        value is returned.  The tool never exposes an unverifiable number.
+        """
+        self.assert_trusted()
+        try:
+            return window_summary_payload(
+                self._snapshot,
+                period=self._period,
+                metric=metric,
+                window=window,
+                fact_pack=self._fact_pack,
+                calendar=self._calendar,
+            )
+        except UnsupportedWindowError as error:
+            raise ToolExecutionError(str(error), code="E_TOOL_UNSUPPORTED_WINDOW") from error
+        except ValueError as error:
+            raise ToolExecutionError(
+                f"unsupported reporting window {window!r}: {error}",
+                code="E_TOOL_UNSUPPORTED_WINDOW",
+            ) from error
 
     # -- tools -------------------------------------------------------------
 
@@ -624,7 +655,22 @@ def open_agent_context(
                     f"selected dataset {label!r} refers to a missing import batch"
                 )
         snapshot = snapshot_from_reader(reader, dataset_batches=datasets)
-        pack = fact_pack_from_snapshot(reader, snapshot_id)
+        calendar = FiscalCalendar(reader.workspace_config().fiscal_year_start_month)
+        periods = _periods_of(snapshot)
+        if not periods:
+            raise ContextTrustError("the snapshot carries no financial period")
+        selected_period = period or str(recorded_input.get("period") or periods[-1])
+        if selected_period not in periods:
+            raise ContextTrustError(
+                f"recorded period {selected_period!r} is not present in the snapshot"
+            )
+        pack = fact_pack_from_snapshot_with_advanced(
+            reader,
+            snapshot,
+            snapshot_id,
+            period=selected_period,
+            calendar=calendar,
+        )
         if not pack.is_authenticated:
             raise ContextTrustError("the fact pack is not authenticated")
         if pack.state_digest != header.state_digest:
@@ -633,14 +679,6 @@ def open_agent_context(
             raise ContextTrustError(
                 "the fact pack carries no per-cell evidence lineage; financial "
                 "facts cannot be exposed without evidence"
-            )
-        periods = _periods_of(snapshot)
-        if not periods:
-            raise ContextTrustError("the snapshot carries no financial period")
-        selected_period = period or str(recorded_input.get("period") or periods[-1])
-        if selected_period not in periods:
-            raise ContextTrustError(
-                f"recorded period {selected_period!r} is not present in the snapshot"
             )
         return WorkspaceAgentContext(
             _workspace=workspace,
@@ -655,6 +693,7 @@ def open_agent_context(
             _datasets=datasets,
             _cell_count=len(stored_cells),
             _available_periods=periods,
+            _calendar=calendar,
         )
     except Exception:
         if reader is not None:
@@ -735,7 +774,28 @@ def persist_agent_run(root: Path, run: AgentRun, *, actor: str, now: str) -> Pat
     workspace = open_workspace(root)
     try:
         reader = WorkspaceReader(workspace)
-        pack = fact_pack_from_snapshot(reader, run.audit.snapshot_id)
+        header = reader.snapshot(run.audit.snapshot_id)
+        if header is None:
+            raise AgentRequestError("the audit snapshot no longer exists")
+        manifest = json.loads(header.manifest_json)
+        recorded_input = manifest.get("input") if isinstance(manifest, dict) else None
+        raw_datasets = recorded_input.get("datasets") if isinstance(recorded_input, dict) else None
+        if not isinstance(raw_datasets, dict) or not raw_datasets:
+            raise AgentRequestError("the audit snapshot does not record its datasets")
+        datasets = {str(key): str(value) for key, value in raw_datasets.items()}
+        snapshot = snapshot_from_reader(reader, dataset_batches=datasets)
+        calendar = FiscalCalendar(reader.workspace_config().fiscal_year_start_month)
+        anchors = sorted(
+            {_anchor_period(claim.identity.period) for claim in run.claims}
+            or {max(_periods_of(snapshot))}
+        )
+        pack = fact_pack_from_snapshot_with_advanced(
+            reader,
+            snapshot,
+            run.audit.snapshot_id,
+            period=tuple(anchors),
+            calendar=calendar,
+        )
         ledger = ClaimLedger(workspace)
         # The demonstration (and any retry of a persisted run) is idempotent:
         # a claim id already in the ledger is never overwritten, and reviewer
@@ -755,6 +815,11 @@ def persist_agent_run(root: Path, run: AgentRun, *, actor: str, now: str) -> Pat
 
 
 # -- formatting helpers ----------------------------------------------------
+
+
+def _anchor_period(token: str) -> str:
+    """Return the last period of a monthly or window claim token."""
+    return token.split("..")[-1]
 
 
 def _periods_of(snapshot: Snapshot) -> tuple[str, ...]:

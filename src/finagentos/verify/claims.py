@@ -25,8 +25,7 @@ from typing import Final
 
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.context import WORKING_PRECISION
-from finagentos.domain.errors import DomainError
-from finagentos.domain.periods import Period
+from finagentos.domain.windows import validate_period_token
 from finagentos.verify.errors import ClaimSchemaError
 from finagentos.verify.reasons import ReasonCode
 
@@ -281,11 +280,8 @@ class ComparisonIdentity:
         ):
             raise ValueError("account id must be a non-empty string or None")
         if not isinstance(self.period, str):
-            raise ValueError("period must be a YYYY-MM string")
-        try:
-            Period.from_key(self.period)
-        except DomainError as error:
-            raise ValueError(f"period is not a valid YYYY-MM key: {self.period!r}") from error
+            raise ValueError("period must be a YYYY-MM key or a YYYY-MM..YYYY-MM window")
+        validate_period_token(self.period, "period")
         if (
             not isinstance(self.currency, str)
             or len(self.currency) != 3

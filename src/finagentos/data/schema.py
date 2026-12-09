@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 #: The schema version this code knows how to read and write.
-CURRENT_SCHEMA_VERSION: Final[int] = 3
+CURRENT_SCHEMA_VERSION: Final[int] = 4
 
 _MIGRATION_1: Final[str] = """
 CREATE TABLE schema_migrations (
@@ -281,12 +281,131 @@ _MIGRATION_3: Final[str] = """
 ALTER TABLE model_cell ADD COLUMN value_reason TEXT;
 """
 
+#: Migration 4 persists derived advanced window results and the B15 audit
+#: trail.
+#:
+#: * ``advanced_window_result`` is a *derived* artefact: it is bound to one
+#:   verified snapshot and stores the canonical result digest of the window
+#:   calculation.  It never replaces or mutates a model cell, and a window
+#:   result can be independently recomputed from the snapshot inputs.
+#: * ``audit_run`` records the controls that were evaluated, over which
+#:   periods and with which control-set version.
+#: * ``audit_finding`` stores the original deterministic finding.  It is
+#:   append-only: a human review is a separate ``audit_review`` row and can
+#:   never rewrite the control outcome.
+#: * ``audit_review`` is append-only review history.  ``reviewer`` is a local
+#:   label, not an authenticated identity; the API token authorises the
+#:   operation.
+_MIGRATION_4: Final[str] = """
+CREATE TABLE advanced_window_result (
+    snapshot_id       TEXT    NOT NULL REFERENCES model_snapshot(id),
+    result_id         TEXT    NOT NULL,
+    window_type       TEXT    NOT NULL,
+    window_token      TEXT    NOT NULL,
+    metric_identity   TEXT    NOT NULL,
+    metric            TEXT    NOT NULL,
+    kind              TEXT    NOT NULL,
+    status            TEXT    NOT NULL,
+    currency          TEXT    NOT NULL,
+    actual_label      TEXT    NOT NULL,
+    comparison_label  TEXT    NOT NULL,
+    source_digest     TEXT    NOT NULL,
+    result_digest     TEXT    NOT NULL,
+    value_text        TEXT    NOT NULL,
+    comparison_text   TEXT    NOT NULL,
+    variation_text    TEXT    NOT NULL,
+    ratio_text        TEXT    NOT NULL,
+    created_at        TEXT    NOT NULL,
+    PRIMARY KEY (snapshot_id, result_id),
+    UNIQUE (snapshot_id, metric_identity)
+);
+
+CREATE TRIGGER advanced_window_result_no_update
+BEFORE UPDATE ON advanced_window_result
+BEGIN
+    SELECT RAISE(ABORT, 'advanced window results are append-only');
+END;
+
+CREATE TRIGGER advanced_window_result_no_delete
+BEFORE DELETE ON advanced_window_result
+BEGIN
+    SELECT RAISE(ABORT, 'advanced window results are append-only');
+END;
+
+CREATE TABLE audit_run (
+    id                 TEXT PRIMARY KEY,
+    workspace_id       TEXT NOT NULL,
+    snapshot_id        TEXT NOT NULL REFERENCES model_snapshot(id),
+    input_digest       TEXT NOT NULL,
+    model_version      TEXT NOT NULL,
+    periods_json       TEXT NOT NULL,
+    dimension          TEXT,
+    control_set_version TEXT NOT NULL,
+    counts_json        TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+
+CREATE TABLE audit_finding (
+    finding_id       TEXT PRIMARY KEY,
+    run_id           TEXT NOT NULL REFERENCES audit_run(id),
+    snapshot_id      TEXT NOT NULL,
+    input_digest     TEXT NOT NULL,
+    control_id       TEXT NOT NULL,
+    control_version  TEXT NOT NULL,
+    period_id        TEXT NOT NULL,
+    account_code     TEXT,
+    classification   TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    observed         TEXT,
+    expected         TEXT,
+    reason           TEXT NOT NULL,
+    currency         TEXT NOT NULL,
+    evidence_json    TEXT NOT NULL,
+    dimensions_json  TEXT NOT NULL
+);
+
+CREATE TRIGGER audit_finding_no_update
+BEFORE UPDATE ON audit_finding
+BEGIN
+    SELECT RAISE(ABORT, 'audit findings are append-only');
+END;
+
+CREATE TRIGGER audit_finding_no_delete
+BEFORE DELETE ON audit_finding
+BEGIN
+    SELECT RAISE(ABORT, 'audit findings are append-only');
+END;
+
+CREATE TABLE audit_review (
+    id             TEXT PRIMARY KEY,
+    finding_id     TEXT NOT NULL REFERENCES audit_finding(finding_id),
+    reviewer       TEXT NOT NULL,
+    decision       TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    previous_state TEXT NOT NULL,
+    created_at     TEXT NOT NULL
+);
+
+CREATE TRIGGER audit_review_no_update
+BEFORE UPDATE ON audit_review
+BEGIN
+    SELECT RAISE(ABORT, 'audit review history is append-only');
+END;
+
+CREATE TRIGGER audit_review_no_delete
+BEFORE DELETE ON audit_review
+BEGIN
+    SELECT RAISE(ABORT, 'audit review history is append-only');
+END;
+"""
+
 #: Ordered migrations.  Each entry is ``(version, sql)``; the checksum of the
 #: SQL is recorded and re-verified on every open.
 MIGRATIONS: Final[tuple[tuple[int, str], ...]] = (
     (1, _MIGRATION_1),
     (2, _MIGRATION_2),
     (3, _MIGRATION_3),
+    (4, _MIGRATION_4),
 )
 
 

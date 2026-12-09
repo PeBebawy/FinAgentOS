@@ -75,20 +75,48 @@ def _build_report(
 ) -> ManagementReport:
     """Build the management report from kernel output and trusted verdicts."""
     from finagentos.data.reader import WorkspaceReader
+    from finagentos.domain.periods import FiscalCalendar
     from finagentos.kernel.snapshot import snapshot_from_reader
+    from finagentos.verify.advanced import fact_pack_from_snapshot_with_advanced
 
     reader = WorkspaceReader(workspace)
     header = reader.snapshot(snapshot_id)
     if header is None:
         raise NotFoundError(f"snapshot {snapshot_id!r} does not exist")
     datasets = _selection(header)
-    pack = fact_pack_from_snapshot(reader, snapshot_id)
     snapshot = snapshot_from_reader(reader, dataset_batches=datasets)
     entries = tuple(
         entry
         for entry in ClaimLedger(workspace).entries()
         if entry.original_verdict.snapshot_id == snapshot_id
     )
+    # The agent verifies monthly claims against the monthly pack and window
+    # claims against the authenticated advanced pack.  Both are packs of the
+    # same snapshot; the report uses a combined pack for evidence lookup and
+    # accepts the digest of each pack the ledger claims were produced from.
+    anchors = sorted({entry.claim.identity.period.split("..")[-1] for entry in entries})
+    monthly = fact_pack_from_snapshot(reader, snapshot_id)
+    pack = monthly
+    accepted: set[str] = {monthly.digest}
+    if anchors:
+        calendar = FiscalCalendar(reader.workspace_config().fiscal_year_start_month)
+        pack = fact_pack_from_snapshot_with_advanced(
+            reader,
+            snapshot,
+            snapshot_id,
+            period=tuple(anchors),
+            calendar=calendar,
+        )
+        for anchor in anchors:
+            accepted.add(
+                fact_pack_from_snapshot_with_advanced(
+                    reader,
+                    snapshot,
+                    snapshot_id,
+                    period=anchor,
+                    calendar=calendar,
+                ).digest
+            )
     quality = data_quality_from_reader(reader, datasets, period=period)
     return build_management_report(
         snapshot,
@@ -96,6 +124,7 @@ def _build_report(
         registry_version=REGISTRY_VERSION,
         fact_pack=pack,
         ledger_entries=entries,
+        accepted_fact_pack_digests=tuple(sorted(accepted)),
         data_quality_rows=quality,
         title=title,
         snapshot_id=snapshot_id,

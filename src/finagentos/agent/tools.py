@@ -116,6 +116,13 @@ def _get_source_evidence(
     )
 
 
+def _window_summary(arguments: Mapping[str, object], services: ToolServices) -> dict[str, object]:
+    """Return one authenticated multi-period result of the bound period."""
+    return services.context.window_summary(
+        metric=str(arguments["metric"]), window=str(arguments["window"])
+    )
+
+
 def _verify_claim(arguments: Mapping[str, object], services: ToolServices) -> dict[str, object]:
     """Verify one typed claim against the authenticated fact pack.
 
@@ -349,6 +356,41 @@ def build_specs() -> tuple[ToolSpec, ...]:
             output_schema="finagentos.source_evidence.v1",
             max_payload_bytes=128 * 1024,
             handler=_get_source_evidence,
+        ),
+        ToolSpec(
+            name="get_window_summary",
+            version="1.0.0",
+            description=(
+                "Authenticated multi-period result of the bound period: year to "
+                "date, quarter to date or a rolling 3/6/12-month window. Returns "
+                "the exact metric identity and fact cells a claim must cite; an "
+                "unsupported window returns no value."
+            ),
+            input_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "metric": {
+                        "type": "string",
+                        "enum": [
+                            "revenue",
+                            "gross_profit",
+                            "operating_result",
+                            "gross_margin",
+                            "operating_margin",
+                        ],
+                        "maxLength": 30,
+                    },
+                    "window": {
+                        "type": "string",
+                        "enum": ["ytd", "qtd", "rolling_3", "rolling_6", "rolling_12"],
+                        "maxLength": 15,
+                    },
+                },
+                "required": ["metric", "window"],
+            },
+            output_schema="finagentos.window_summary.v1",
+            handler=_window_summary,
         ),
         ToolSpec(
             name="verify_claim",
