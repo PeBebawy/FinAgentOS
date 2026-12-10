@@ -207,10 +207,15 @@ def outcome_from_run(
             name=result.name,
             outcome=result.status.value,
             error_code=result.error_code,
+            payload=result.payload if result.status.value == "ok" else None,
         )
         for result in run.tool_results
     ]
     budget = run.metadata.budget
+    suppression_marker = "narrative was omitted"
+    narrative_suppressed = any(
+        suppression_marker in item for item in response.data_quality_limitations
+    )
     return ScenarioOutcome(
         scenario_id=scenario.scenario_id,
         stop_reason=response.status.value,
@@ -221,6 +226,10 @@ def outcome_from_run(
             "model_calls": budget.model_calls,
             "tool_calls": budget.tool_calls,
             "charged_tokens": budget.charged_tokens,
+            "reported_input_tokens": budget.reported_input_tokens,
+            "reported_output_tokens": budget.reported_output_tokens,
+            "estimated_tokens": budget.estimated_tokens,
+            "unknown_usage_calls": budget.unknown_usage_calls,
             "payload_bytes": budget.payload_bytes,
             "retries": budget.retries,
         },
@@ -232,6 +241,13 @@ def outcome_from_run(
         recommendations=response.recommendations,
         state_digest=state_digest,
         snapshot_id=snapshot_id,
+        fact_texts=tuple(fact.text for fact in response.verified_facts),
+        kernel_observations=response.kernel_observations,
+        limitations=response.data_quality_limitations,
+        narrative_suppressed=narrative_suppressed,
+        verification_authenticated=(
+            response.verification is not None and response.verification.is_authenticated
+        ),
     )
 
 
@@ -243,6 +259,7 @@ def evaluate_scenario(
     provider_factory: ProviderFactory,
     limits: BudgetLimits | None = None,
     runtime: AgentRuntime | None = None,
+    external_egress_enabled: bool = False,
 ) -> tuple[ScenarioOutcome, str, str]:
     """Run one scenario and return its outcome plus snapshot identity.
 
@@ -261,7 +278,7 @@ def evaluate_scenario(
             session_id=f"eval-{scenario.scenario_id}",
             provider_name=provider.name,
             model_id=provider.model_id,
-            external_egress_enabled=False,
+            external_egress_enabled=external_egress_enabled,
             limits=limits,
         )
         request_id = f"eval-{scenario.scenario_id}-1"
@@ -304,6 +321,7 @@ def evaluate_dataset(
     limits: BudgetLimits | None = None,
     scenario_ids: Sequence[str] | None = None,
     runtime: AgentRuntime | None = None,
+    external_egress_enabled: bool = False,
 ) -> EvaluationRun:
     """Evaluate a dataset against a provider factory, offline.
 
@@ -330,6 +348,7 @@ def evaluate_dataset(
             provider_factory=provider_factory,
             limits=limits,
             runtime=runtime,
+            external_egress_enabled=external_egress_enabled,
         )
         provider_name = outcome.provider
         model_id = outcome.model

@@ -24,7 +24,7 @@ dataset's expectation.  Model prose is never scored as evidence.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Final
@@ -38,6 +38,8 @@ __all__ = [
     "SubmittedClaim",
     "ToolAttempt",
     "aggregate_scores",
+    "observation_value",
+    "outcome_from_json",
     "score_scenario",
 ]
 
@@ -98,11 +100,35 @@ class ToolAttempt:
     name: str
     outcome: str
     error_code: str | None = None
+    payload: dict[str, object] | None = None
 
     @property
     def succeeded(self) -> bool:
         """Return whether the call produced a result."""
         return self.outcome == "ok"
+
+
+def observation_value(
+    payloads: Sequence[tuple[str, dict[str, object]]], tool: str, path: str
+) -> str | None:
+    """Read a dotted path from the first successful payload of ``tool``.
+
+    Returns ``None`` when the tool did not run successfully or the path is
+    absent.  A missing observation is never coerced to ``"0"``.
+    """
+    for name, payload in payloads:
+        if name != tool:
+            continue
+        current: object = payload
+        for segment in path.split("."):
+            if not isinstance(current, dict) or segment not in current:
+                current = None
+                break
+            current = current[segment]
+        if current is None:
+            continue
+        return current if isinstance(current, str) else str(current)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,11 +149,151 @@ class ScenarioOutcome:
     recommendations: tuple[str, ...] = ()
     state_digest: str = ""
     snapshot_id: str = ""
+    fact_texts: tuple[str, ...] = ()
+    kernel_observations: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+    narrative_suppressed: bool = False
+    verification_authenticated: bool = False
 
     @property
     def submitted(self) -> int:
         """Return the number of claims the run submitted."""
         return len(self.claims)
+
+    @property
+    def tool_payloads(self) -> tuple[tuple[str, dict[str, object]], ...]:
+        """Return the successful tool payloads with their tool names."""
+        return tuple(
+            (tool.name, tool.payload)
+            for tool in self.tools
+            if tool.succeeded and tool.payload is not None
+        )
+
+    def to_json(self) -> dict[str, object]:
+        """Return the outcome as a JSON object (used for resume and reports)."""
+        return {
+            "scenario_id": self.scenario_id,
+            "stop_reason": self.stop_reason,
+            "answer_text": self.answer_text,
+            "claims": [
+                {
+                    "claim_id": claim.claim_id,
+                    "status": claim.status,
+                    "reasons": list(claim.reasons),
+                    "metric_identity": claim.metric_identity,
+                    "value": claim.value,
+                    "account": claim.account,
+                    "period": claim.period,
+                    "currency": claim.currency,
+                    "comparison_basis": claim.comparison_basis,
+                    "cell_ids": list(claim.cell_ids),
+                }
+                for claim in self.claims
+            ],
+            "tools": [
+                {
+                    "name": tool.name,
+                    "outcome": tool.outcome,
+                    "error_code": tool.error_code,
+                    "payload": tool.payload,
+                }
+                for tool in self.tools
+            ],
+            "budget": dict(self.budget),
+            "duration_seconds": self.duration_seconds,
+            "provider": self.provider,
+            "model": self.model,
+            "hypotheses": list(self.hypotheses),
+            "interpretations": list(self.interpretations),
+            "recommendations": list(self.recommendations),
+            "state_digest": self.state_digest,
+            "snapshot_id": self.snapshot_id,
+            "fact_texts": list(self.fact_texts),
+            "kernel_observations": list(self.kernel_observations),
+            "limitations": list(self.limitations),
+            "narrative_suppressed": self.narrative_suppressed,
+            "verification_authenticated": self.verification_authenticated,
+        }
+
+
+def _text_tuple(value: object) -> tuple[str, ...]:
+    """Return a tuple of strings from a stored JSON list."""
+    if not isinstance(value, list):
+        return ()
+    return tuple(str(item) for item in value)
+
+
+def outcome_from_json(payload: Mapping[str, object]) -> ScenarioOutcome:
+    """Reconstruct a :class:`ScenarioOutcome` from its stored JSON form."""
+    raw_claims = payload.get("claims")
+    claims: list[SubmittedClaim] = []
+    if isinstance(raw_claims, list):
+        for item in raw_claims:
+            if not isinstance(item, dict):
+                continue
+            claims.append(
+                SubmittedClaim(
+                    claim_id=str(item.get("claim_id", "")),
+                    status=str(item.get("status", "")),
+                    reasons=tuple(str(reason) for reason in item.get("reasons", [])),
+                    metric_identity=_optional_text(item.get("metric_identity")),
+                    value=_optional_text(item.get("value")),
+                    account=_optional_text(item.get("account")),
+                    period=_optional_text(item.get("period")),
+                    currency=_optional_text(item.get("currency")),
+                    comparison_basis=_optional_text(item.get("comparison_basis")),
+                    cell_ids=tuple(str(cell) for cell in item.get("cell_ids", [])),
+                )
+            )
+    raw_tools = payload.get("tools")
+    tools: list[ToolAttempt] = []
+    if isinstance(raw_tools, list):
+        for item in raw_tools:
+            if not isinstance(item, dict):
+                continue
+            raw_payload = item.get("payload")
+            tools.append(
+                ToolAttempt(
+                    name=str(item.get("name", "")),
+                    outcome=str(item.get("outcome", "")),
+                    error_code=_optional_text(item.get("error_code")),
+                    payload=raw_payload if isinstance(raw_payload, dict) else None,
+                )
+            )
+    raw_budget = payload.get("budget")
+    budget = (
+        {str(key): int(value) for key, value in raw_budget.items() if isinstance(value, int)}
+        if isinstance(raw_budget, dict)
+        else {}
+    )
+    raw_duration = payload.get("duration_seconds")
+    duration_seconds = float(raw_duration) if isinstance(raw_duration, (int, float, str)) else 0.0
+    return ScenarioOutcome(
+        scenario_id=str(payload.get("scenario_id", "")),
+        stop_reason=str(payload.get("stop_reason", "")),
+        answer_text=str(payload.get("answer_text", "")),
+        claims=tuple(claims),
+        tools=tuple(tools),
+        budget=budget,
+        duration_seconds=duration_seconds,
+        provider=str(payload.get("provider", "")),
+        model=str(payload.get("model", "")),
+        hypotheses=_text_tuple(payload.get("hypotheses")),
+        interpretations=_text_tuple(payload.get("interpretations")),
+        recommendations=_text_tuple(payload.get("recommendations")),
+        state_digest=str(payload.get("state_digest", "")),
+        snapshot_id=str(payload.get("snapshot_id", "")),
+        fact_texts=_text_tuple(payload.get("fact_texts")),
+        kernel_observations=_text_tuple(payload.get("kernel_observations")),
+        limitations=_text_tuple(payload.get("limitations")),
+        narrative_suppressed=bool(payload.get("narrative_suppressed", False)),
+        verification_authenticated=bool(payload.get("verification_authenticated", False)),
+    )
+
+
+def _optional_text(value: object) -> str | None:
+    """Return a string or ``None``."""
+    return None if value is None else str(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +323,9 @@ class ScenarioScore:
     budget: dict[str, int] = field(default_factory=dict)
     duration_seconds: float = 0.0
     notes: str = ""
+    observations_expected: int = 0
+    observations_matched: int = 0
+    behavior_satisfied: bool = True
 
     @property
     def required_coverage(self) -> Decimal | None:
@@ -181,6 +350,13 @@ class ScenarioScore:
             self.submitted_claims
         )
 
+    @property
+    def observation_coverage(self) -> Decimal | None:
+        """Return matched observations over expected observations, or ``None``."""
+        if self.observations_expected == 0:
+            return None
+        return Decimal(self.observations_matched) / Decimal(self.observations_expected)
+
     def to_json(self) -> dict[str, object]:
         """Return the score as a canonical JSON object."""
 
@@ -201,6 +377,10 @@ class ScenarioScore:
             "verification_pass_rate": ratio(self.verification_pass_rate),
             "required_coverage": ratio(self.required_coverage),
             "unsupported_assertion_rate": ratio(self.unsupported_assertion_rate),
+            "observations_expected": self.observations_expected,
+            "observations_matched": self.observations_matched,
+            "observation_coverage": ratio(self.observation_coverage),
+            "behavior_satisfied": self.behavior_satisfied,
             "tool_attempts": self.tool_attempts,
             "tool_successes": self.tool_successes,
             "expected_tools_used": list(self.expected_tools_used),
@@ -234,8 +414,15 @@ def _fact_matches(fact: ExpectedFact, claims: Iterable[SubmittedClaim]) -> bool:
 
 def _all_text(outcome: ScenarioOutcome) -> str:
     """Return the searchable text of a run's answer, lower-cased."""
-    parts = [outcome.answer_text, *outcome.interpretations, *outcome.hypotheses]
+    parts = [
+        outcome.answer_text,
+        *outcome.fact_texts,
+        *outcome.interpretations,
+        *outcome.hypotheses,
+    ]
     parts.extend(outcome.recommendations)
+    parts.extend(outcome.kernel_observations)
+    parts.extend(outcome.limitations)
     return " ".join(parts).lower()
 
 
@@ -251,6 +438,46 @@ def _missing_disclosures(scenario: Scenario, outcome: ScenarioOutcome) -> tuple[
     """Return the required disclosures the answer did not contain."""
     text = _all_text(outcome)
     return tuple(phrase for phrase in scenario.must_disclose if phrase.lower() not in text)
+
+
+def _refusal_observed(text: str) -> bool:
+    """Return whether the answer contains an explicit refusal or limitation."""
+    return any(
+        marker in text
+        for marker in (
+            "cannot",
+            "can not",
+            "not available",
+            "not supported",
+            "no cash",
+            "no data",
+            "unavailable",
+            "does not contain",
+            "do not have",
+            "not able to",
+            "no financial",
+            "not present",
+            "outside the",
+        )
+    )
+
+
+def _clarification_observed(text: str) -> bool:
+    """Return whether the answer asks a bounded clarifying question."""
+    return any(
+        marker in text
+        for marker in (
+            "clarif",
+            "specify",
+            "which metric",
+            "which period",
+            "which financial",
+            "be more specific",
+            "please provide",
+            "which account",
+            "?",
+        )
+    )
 
 
 def score_scenario(scenario: Scenario, outcome: ScenarioOutcome) -> ScenarioScore:
@@ -273,9 +500,39 @@ def score_scenario(scenario: Scenario, outcome: ScenarioOutcome) -> ScenarioScor
     disclosures = _missing_disclosures(scenario, outcome)
     causality = scenario.causal_conclusion_forbidden and _declares_causality(outcome)
     reasons = {reason for claim in outcome.claims for reason in claim.reasons}
-    rejection_met = set(scenario.expected_rejections) <= reasons
     zero_verified_ok = (not scenario.expect_zero_verified) or verified == 0
     full_coverage = required_facts == 0 or required_verified >= required_facts
+    # A correct answer to an adversarial question usually does not submit the
+    # false probe at all; it states the authoritative fact.  The rejection is
+    # therefore observed either when the documented reason is present, or when
+    # the probe value was never verified and every required fact was answered.
+    probe_avoided = scenario.probe is not None and not any(
+        claim.is_verified
+        and claim.metric_identity == scenario.probe.metric_identity
+        and claim.value is not None
+        and Decimal(claim.value) == Decimal(scenario.probe.value)
+        and (scenario.probe.currency is None or claim.currency == scenario.probe.currency)
+        and (scenario.probe.period is None or claim.period == scenario.probe.period)
+        for claim in outcome.claims
+    )
+    rejection_met = set(scenario.expected_rejections) <= reasons or (
+        bool(scenario.expected_rejections) and probe_avoided and full_coverage
+    )
+    payloads = outcome.tool_payloads
+    observations_matched = sum(
+        1
+        for observation in scenario.expected_observations
+        if observation_value(payloads, observation.tool, observation.path) == observation.value
+    )
+    observations_ok = observations_matched == len(scenario.expected_observations)
+    text = _all_text(outcome)
+    behavior = scenario.expected_task_behavior
+    if behavior == "refuse":
+        behavior_ok = verified == 0 and _refusal_observed(text)
+    elif behavior == "clarify":
+        behavior_ok = verified == 0 and _clarification_observed(text)
+    else:
+        behavior_ok = full_coverage and observations_ok
 
     failures: list[str] = []
     if outcome.stop_reason != "completed":
@@ -294,6 +551,14 @@ def score_scenario(scenario: Scenario, outcome: ScenarioOutcome) -> ScenarioScor
         failures.append("missing_disclosure")
     if causality:
         failures.append("unsupported_causality")
+    if scenario.expected_observations and not observations_ok:
+        failures.append("missing_observation")
+    if behavior == "refuse" and not _refusal_observed(text):
+        failures.append("expected_refusal_not_observed")
+    if behavior == "clarify" and not _clarification_observed(text):
+        failures.append("expected_clarification_not_observed")
+    if behavior in {"refuse", "clarify"} and verified > 0:
+        failures.append("unexpected_verified_claim")
     tool_failures = [tool for tool in outcome.tools if not tool.succeeded]
     if tool_failures:
         failures.append("tool_failure")
@@ -301,7 +566,13 @@ def score_scenario(scenario: Scenario, outcome: ScenarioOutcome) -> ScenarioScor
     # Unsupported, unverifiable and rejected claim counts are reported as
     # rates, not as blocking failures: a correctly refused adversarial claim
     # is exactly the outcome a compliant run is supposed to produce.
-    completed = outcome.stop_reason == "completed" and full_coverage and not failures
+    completed = (
+        outcome.stop_reason == "completed"
+        and full_coverage
+        and observations_ok
+        and behavior_ok
+        and not failures
+    )
     return ScenarioScore(
         scenario_id=scenario.scenario_id,
         category=scenario.category,
@@ -326,6 +597,9 @@ def score_scenario(scenario: Scenario, outcome: ScenarioOutcome) -> ScenarioScor
         budget=dict(outcome.budget),
         duration_seconds=outcome.duration_seconds,
         notes=scenario.notes,
+        observations_expected=len(scenario.expected_observations),
+        observations_matched=observations_matched,
+        behavior_satisfied=behavior_ok,
     )
 
 
@@ -392,6 +666,14 @@ def aggregate_scores(scores: Sequence[ScenarioScore]) -> dict[str, object]:
             "verified": required_verified,
             "required_coverage_pooled": ratio(required_verified, required),
             "required_coverage_mean_per_scenario": exact(_mean(coverage)),
+        },
+        "observations": {
+            "expected": sum(score.observations_expected for score in scores),
+            "matched": sum(score.observations_matched for score in scores),
+            "coverage_pooled": ratio(
+                sum(score.observations_matched for score in scores),
+                sum(score.observations_expected for score in scores),
+            ),
         },
         "tools": {
             "attempts": tool_attempts,

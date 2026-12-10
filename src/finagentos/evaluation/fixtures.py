@@ -120,7 +120,7 @@ class FixtureProvider:
         return {
             "claim_id": f"{self.scenario.scenario_id}-{fact.fact_id}",
             "claim_type": "fact",
-            "text": f"{fact.fact_id} reports {value or fact.value} for {fact.metric_identity}.",
+            "text": f"Reported value {value or fact.value} for {fact.metric_identity}.",
             "value": value if value is not None else fact.value,
             "metric_identity": fact.metric_identity,
             "account": fact.account,
@@ -174,7 +174,7 @@ class FixtureProvider:
     def _answer_text(self) -> str:
         """Return the fixture's final answer text."""
         disclosures = " ".join(self.scenario.must_disclose)
-        base = f"{self.scenario.scenario_id}: deterministic fixture answer."
+        base = "Deterministic fixture answer."
         if self.behaviour == "causal":
             return (
                 f"{base} Revenue growth was caused by the marketing campaign. {disclosures}".strip()

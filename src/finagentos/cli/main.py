@@ -1552,6 +1552,189 @@ def _cmd_eval_offline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval_run(args: argparse.Namespace) -> int:
+    """Run the versioned benchmark suite (offline fixture, dry-run or live)."""
+    from finagentos.agent.budget import BudgetLimits
+    from finagentos.evaluation.commentary import assess_commentary
+    from finagentos.evaluation.dataset import default_v2_dataset_path, load_dataset
+    from finagentos.evaluation.fixtures import fixture_factory
+    from finagentos.evaluation.gates import evaluate_gates
+    from finagentos.evaluation.harness import ProviderFactory
+    from finagentos.evaluation.intelligence import score_intelligence
+    from finagentos.evaluation.report import build_report, write_reports
+    from finagentos.evaluation.runner import (
+        SuiteLimits,
+        load_live_authorization,
+        run_suite,
+        select_scenarios,
+        static_live_factory,
+        validate_live_authorization,
+    )
+
+    repository_root = Path(__file__).resolve().parents[3]
+    dataset_path = Path(args.dataset) if args.dataset else default_v2_dataset_path(repository_root)
+    dataset = load_dataset(dataset_path)
+    cases = select_scenarios(
+        dataset,
+        case_ids=args.case or None,
+        categories=args.category or None,
+        smoke=bool(args.smoke),
+    )
+    limits = BudgetLimits(
+        max_model_calls=args.max_model_calls,
+        max_tool_calls=args.max_tool_calls,
+        max_tokens=args.max_tokens,
+        max_wall_seconds=float(args.max_wall_seconds),
+    )
+    suite_limits = SuiteLimits(
+        max_cases=args.suite_max_cases,
+        max_model_calls=args.suite_max_model_calls,
+        max_tool_calls=args.suite_max_tool_calls,
+        max_tokens=args.suite_max_tokens,
+        max_wall_seconds=float(args.suite_max_wall_seconds),
+    )
+    output = Path(args.out).expanduser()
+    mode = args.mode
+
+    if mode == "dry-run":
+        result = run_suite(
+            dataset,
+            root=Path(args.path).expanduser() if args.path else Path(),
+            snapshot_id=args.snapshot or "dry-run",
+            cases=cases,
+            mode=mode,
+            output_dir=output,
+            dry_run=True,
+            limits=limits,
+            suite_limits=suite_limits,
+        )
+        data = result.to_json()
+        lines = [
+            "Dry run: no model and no network.",
+            f"Dataset {dataset.dataset_id} v{dataset.dataset_version}",
+            f"Selected cases ({len(cases)}): " + ", ".join(case.scenario_id for case in cases),
+            f"Per-case limits: model {limits.max_model_calls}, tools {limits.max_tool_calls}, "
+            f"tokens {limits.max_tokens}, wall {limits.max_wall_seconds:g}s",
+            f"Suite limits: cases {suite_limits.max_cases}, model calls "
+            f"{suite_limits.max_model_calls}, tokens {suite_limits.max_tokens}",
+            "No output was written.",
+        ]
+        _emit(args, "eval-run", data, lines)
+        return 0
+
+    root = Path(args.path).expanduser()
+    snapshot_id = args.snapshot
+    if args.create_demo:
+        demo = run_demo(root)
+        snapshot_id = demo.snapshot_id
+    if not snapshot_id:
+        raise UsageError(
+            "pass --snapshot or --create-demo so the evaluation binds a trusted snapshot",
+            code="E_EVAL_SNAPSHOT",
+        )
+
+    authorization_id: str | None = None
+    authorized_egress = False
+    provider_factory: ProviderFactory
+    if mode == "offline-fixture":
+        provider_factory = fixture_factory(args.fixture)
+    elif mode == "live":
+        if not args.confirm_live:
+            raise UsageError(
+                "live evaluation requires --confirm-live and an owner approval file",
+                code="E_EVAL_LIVE_CONFIRMATION",
+            )
+        if not args.authorization:
+            raise UsageError(
+                "live evaluation requires --authorization <approval.json>",
+                code="E_EVAL_LIVE_AUTHORIZATION",
+            )
+        from finagentos.agent.providers.configuration import build_live_provider, from_environment
+
+        try:
+            settings = from_environment()
+        except ValueError as error:
+            raise UsageError(str(error), code="E_EVAL_LIVE_CONFIGURATION") from error
+        if settings is None:
+            raise UsageError(
+                "no live provider is configured in the environment",
+                code="E_EVAL_LIVE_CONFIGURATION",
+            )
+        authorization = load_live_authorization(Path(args.authorization).expanduser())
+        authorized_egress = settings.allow_external or settings.is_loopback
+        validate_live_authorization(
+            authorization,
+            provider_id=settings.provider_id,
+            endpoint_host=settings.endpoint_host,
+            model=settings.model,
+            dataset=dataset,
+            snapshot_id=snapshot_id,
+            cases=cases,
+            limits=limits,
+            suite_limits=suite_limits,
+            authorized_egress=authorized_egress,
+        )
+        provider = build_live_provider(settings)
+        provider_factory = static_live_factory(provider)
+        authorization_id = authorization.approval_id
+    else:
+        raise UsageError(f"unsupported evaluation mode {mode!r}", code="E_EVAL_MODE")
+
+    result = run_suite(
+        dataset,
+        root=root,
+        snapshot_id=snapshot_id,
+        cases=cases,
+        mode=mode,
+        output_dir=output,
+        provider_factory=provider_factory,
+        limits=limits,
+        suite_limits=suite_limits,
+        resume=bool(args.resume),
+        authorized_egress=authorized_egress,
+        authorization_id=authorization_id,
+    )
+    gates = evaluate_gates(
+        dataset,
+        list(result.scores),
+        list(result.outcomes),
+        authorized_egress=authorized_egress,
+    )
+    intelligence = score_intelligence(dataset, list(result.scores), list(result.outcomes))
+    commentary = assess_commentary(list(result.outcomes))
+    report = build_report(
+        dataset,
+        result,
+        gates,
+        intelligence,
+        commentary,
+        generated_at=result.finished_at,
+    )
+    paths = write_reports(report, output / "reports")
+    data = {
+        "suite": result.to_json(),
+        "report": report,
+        "reports": {key: str(value) for key, value in paths.items()},
+    }
+    overall = report["overall"]
+    assert isinstance(overall, dict)
+    lines = [
+        f"Evaluation {result.suite_id} ({result.mode})",
+        f"Cases: {len(result.records)} run, {len(result.skipped)} skipped",
+        f"Financial intelligence score: {overall['intelligence_score_0_100']} / 100 "
+        f"({overall['points_awarded']} of {overall['points_possible']} points)",
+        f"Safety gates: {'PASS' if overall['safety_gates_passed'] else 'FAIL'}",
+        f"Result directory: {output}",
+        f"JSON report: {paths['json']}",
+        f"CSV report: {paths['csv']}",
+        f"Markdown report: {paths['markdown']}",
+    ]
+    if result.mode == "offline-fixture":
+        lines.append("Offline fixture evaluation: these are not model results.")
+    _emit(args, "eval-run", data, lines)
+    return 0
+
+
 def _cmd_agent_live(args: argparse.Namespace) -> int:
     """Run one owner-authorised live-provider question (explicit egress gate)."""
     from finagentos.agent.budget import BudgetLimits
@@ -2129,6 +2312,52 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     eval_offline.add_argument("--out", default="artifacts/evaluation", help="result directory")
     eval_offline.set_defaults(handler=_cmd_eval_offline)
+
+    eval_run = evaluation_sub.add_parser(
+        "run",
+        help="run the versioned benchmark suite (offline fixture or authorised live)",
+        parents=[common],
+    )
+    eval_run.add_argument(
+        "--dataset", default=None, help="dataset JSON path (default: v2 benchmark)"
+    )
+    eval_run.add_argument(
+        "--mode",
+        default="offline-fixture",
+        choices=["offline-fixture", "dry-run", "live"],
+        help="execution mode (default: offline-fixture)",
+    )
+    eval_run.add_argument("--path", default=None, help="existing workspace directory")
+    eval_run.add_argument("--snapshot", default=None, help="trusted snapshot id")
+    eval_run.add_argument(
+        "--create-demo", action="store_true", help="create the synthetic demo workspace first"
+    )
+    eval_run.add_argument("--case", action="append", default=[], help="case id (repeatable)")
+    eval_run.add_argument("--category", action="append", default=[], help="category (repeatable)")
+    eval_run.add_argument("--smoke", action="store_true", help="run the six-case smoke subset")
+    eval_run.add_argument("--fixture", default="oracle", help="offline fixture behaviour")
+    eval_run.add_argument("--resume", action="store_true", help="skip cases already stored")
+    eval_run.add_argument("--out", default="artifacts/evaluation-v2", help="result directory")
+    eval_run.add_argument("--max-model-calls", type=int, default=6, help="per-case model calls")
+    eval_run.add_argument("--max-tool-calls", type=int, default=10, help="per-case tool calls")
+    eval_run.add_argument("--max-tokens", type=int, default=24_000, help="per-case tokens")
+    eval_run.add_argument("--max-wall-seconds", type=int, default=120, help="per-case wall clock")
+    eval_run.add_argument("--suite-max-cases", type=int, default=None, help="suite case cap")
+    eval_run.add_argument(
+        "--suite-max-model-calls", type=int, default=200, help="suite model-call cap"
+    )
+    eval_run.add_argument(
+        "--suite-max-tool-calls", type=int, default=400, help="suite tool-call cap"
+    )
+    eval_run.add_argument("--suite-max-tokens", type=int, default=800_000, help="suite token cap")
+    eval_run.add_argument(
+        "--suite-max-wall-seconds", type=int, default=3_600, help="suite wall-clock cap"
+    )
+    eval_run.add_argument("--confirm-live", action="store_true", help="owner approved live run")
+    eval_run.add_argument(
+        "--authorization", default=None, help="owner approval JSON for a live run"
+    )
+    eval_run.set_defaults(handler=_cmd_eval_run)
 
     public_demo = sub.add_parser(
         "public-demo",

@@ -1,5 +1,10 @@
 # AI evaluation framework
 
+> The professional 30-case benchmark, its independent golden references, the
+> Financial Intelligence Score and the safety gates are specified in
+> `docs/AI-EVALUATION-V2.md`. This document describes the original 27-question
+> offline suite and remains accurate for it.
+
 FinAgentOS evaluates a language model by what it can *prove* against the
 deterministic financial kernel, not by how professional its prose sounds. A
 model's claim is a proposal; the kernel supplies the value, and the
