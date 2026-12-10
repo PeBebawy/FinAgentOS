@@ -22,6 +22,13 @@ from finagentos.agent.audit import AgentRun
 from finagentos.agent.budget import BudgetLimits
 from finagentos.agent.context import FinancialContext
 from finagentos.agent.errors import AgentRequestError, ContextTrustError, ToolExecutionError
+from finagentos.agent.evidence import (
+    claim_cell,
+    claim_cells,
+    contribution_cell_keys,
+    decomposition_cell_keys,
+    leaf_cell_keys,
+)
 from finagentos.agent.types import AgentSession, FinancialScope
 from finagentos.app.money_input import parse_money
 from finagentos.data.errors import DataError
@@ -32,8 +39,8 @@ from finagentos.domain.canonical import canonical_decimal
 from finagentos.domain.money import Money
 from finagentos.domain.periods import FiscalCalendar
 from finagentos.kernel.aggregate import aggregate_margin, aggregate_metric
-from finagentos.kernel.contributions import Contribution, contributions
-from finagentos.kernel.decomposition import decompose
+from finagentos.kernel.contributions import Contribution, ContributionRanking, contributions
+from finagentos.kernel.decomposition import Decomposition, decompose
 from finagentos.kernel.errors import KernelError
 from finagentos.kernel.period_compare import PeriodComparison, compare_actual
 from finagentos.kernel.pnl import LineKind, PnlLine, PnlStatement, pnl_lines
@@ -49,7 +56,7 @@ from finagentos.verify.advanced import (
     window_summary_payload,
 )
 from finagentos.verify.claims import ComparisonBasis
-from finagentos.verify.fact_pack import FactCell, FactPack
+from finagentos.verify.fact_pack import FactPack
 from finagentos.verify.ledger import ClaimLedger
 
 __all__ = [
@@ -155,7 +162,7 @@ class WorkspaceAgentContext(FinancialContext):
         """
         self.assert_trusted()
         try:
-            return window_summary_payload(
+            payload = window_summary_payload(
                 self._snapshot,
                 period=self._period,
                 metric=metric,
@@ -163,6 +170,19 @@ class WorkspaceAgentContext(FinancialContext):
                 fact_pack=self._fact_pack,
                 calendar=self._calendar,
             )
+            keys = payload.get("cell_keys")
+            if isinstance(keys, dict):
+                descriptors = claim_cells(
+                    self._fact_pack,
+                    {str(role): str(key) for role, key in keys.items()},
+                    labels={role: role.replace("_", " ") for role in keys},
+                )
+                payload["claim_cells"] = descriptors
+                payload["coverage"] = {
+                    "window_complete": payload.get("complete") is True,
+                    "actual": any(d["role"] == "actual" for d in descriptors),
+                }
+            return payload
         except UnsupportedWindowError as error:
             raise ToolExecutionError(str(error), code="E_TOOL_UNSUPPORTED_WINDOW") from error
         except ValueError as error:
@@ -229,6 +249,7 @@ class WorkspaceAgentContext(FinancialContext):
                 "The comparison amount is zero, so the relative variance is "
                 "undefined; it is not zero percent."
             )
+        claim_descriptors = list(cells.values())
         return {
             "metric": metric,
             "label": _METRIC_LABELS[metric],
@@ -254,6 +275,7 @@ class WorkspaceAgentContext(FinancialContext):
             "missing_reason": result.missing_reason,
             "limitations": list(dict.fromkeys(limitations)),
             "cells": cells,
+            "claim_cells": claim_descriptors,
             "coverage": {
                 "metric": metric,
                 "actual": result.actual is not None,
@@ -264,7 +286,9 @@ class WorkspaceAgentContext(FinancialContext):
             "evidence_row_ids": list(result.lineage_row_ids),
             "note": (
                 "Values are copied from the kernel aggregate metric. A financial claim is "
-                "verified only when it cites one of these exact cells and its metric identity."
+                "verified only when it cites one of these exact cells and its metric identity. "
+                "Copy metric_identity, account, period, currency, unit, comparison_basis, "
+                "direction and evidence.cell_ids from the matching claim_cells entry."
             ),
         }
 
@@ -324,6 +348,7 @@ class WorkspaceAgentContext(FinancialContext):
             "missing_reason": result.missing_reason,
             "limitations": list(dict.fromkeys(limitations)),
             "cells": cells,
+            "claim_cells": list(cells.values()),
             "coverage": {
                 "metric": kind,
                 "actual": result.actual_ratio is not None,
@@ -337,7 +362,9 @@ class WorkspaceAgentContext(FinancialContext):
             ),
             "note": (
                 "Values are copied from the kernel aggregate margin. A financial claim is "
-                "verified only when it cites one of these exact cells and its metric identity."
+                "verified only when it cites one of these exact cells and its metric identity. "
+                "Copy metric_identity, account, period, currency, unit, comparison_basis, "
+                "direction and evidence.cell_ids from the matching claim_cells entry."
             ),
         }
 
@@ -352,7 +379,7 @@ class WorkspaceAgentContext(FinancialContext):
                     f"metric {identity!r} is not exposed",
                     code="E_TOOL_UNSUPPORTED_METRIC",
                 )
-            cells[role] = _fact_cell_view(cell)
+            cells[role] = claim_cell(cell, role=role)
         return cells
 
     def describe(self) -> dict[str, object]:
@@ -381,16 +408,34 @@ class WorkspaceAgentContext(FinancialContext):
                 code="E_TOOL_UNKNOWN_SECTION",
             )
         items = [_pnl_item(line) for line in lines]
+        descriptors: list[dict[str, object]] = []
+        for line, item in zip(lines, items, strict=True):
+            line_descriptors = claim_cells(
+                self._fact_pack,
+                {
+                    "actual": f"{line.cell_key}:actual",
+                    "budget": f"{line.cell_key}:budget",
+                },
+                labels={"actual": "actual", "budget": "comparison"},
+                account_name=line.account_name,
+            )
+            item["cells"] = {
+                str(descriptor["role"]): descriptor["cell_key"] for descriptor in line_descriptors
+            }
+            descriptors.extend(line_descriptors)
         return {
             "period": period,
             "currency": statement.currency,
             "comparison_basis": statement.comparison_basis,
             "section": section or "all",
             "items": items,
+            "claim_cells": descriptors,
             "total_count": len(items),
             "complete": True,
             "note": "Values are copied from the kernel P&L; unavailable values "
-            "are preserved with their reason and are not zero.",
+            "are preserved with their reason and are not zero. Claim identity "
+            "fields and the evidence cell key for each actual/budget value are "
+            "in claim_cells (also listed per item under 'cells').",
         }
 
     def budget_variance(
@@ -431,17 +476,43 @@ class WorkspaceAgentContext(FinancialContext):
                 if line.variance is None or abs(line.variance.amount) >= threshold
             ]
         items = [_variance_item(line) for line in lines]
+        descriptors: list[dict[str, object]] = []
+        for line, item in zip(lines, items, strict=True):
+            all_keys = leaf_cell_keys(line.cell_key)
+            item["cells"] = all_keys
+            descriptors.extend(
+                claim_cells(
+                    self._fact_pack,
+                    {
+                        "variance": all_keys["variance"],
+                        "percentage": all_keys["percentage"],
+                    },
+                    labels={
+                        "variance": "absolute variance",
+                        "percentage": "relative variance",
+                    },
+                    account_name=line.account_name,
+                )
+            )
         return {
             "period": period,
             "currency": self.currency,
             "comparison_basis": self.comparison_basis,
             "items": items,
+            "claim_cells": descriptors,
             "total_count": len(items),
             "complete": True,
             "favorability_rule": "profit-type: positive variance favourable; "
             "cost-type: positive variance unfavourable; zero neutral",
             "percentage_rule": "percentage is a ratio (1 = 100%); a zero budget "
             "has no percentage and is reported with zero_budget=true",
+            "note": "Each claim_cells entry is a complete, independently verifiable "
+            "fact: copy its metric_identity, account, period, currency, unit, "
+            "comparison_basis, direction and evidence.cell_ids. A 'variance' "
+            "descriptor's value is the signed actual-minus-budget amount; the "
+            "'percentage' descriptor is a relative ratio, never a percentage-point "
+            "difference. Each item's 'cells' map gives the exact evidence key for "
+            "actual and budget; use get_financial_metric for aggregate totals.",
         }
 
     def cost_drivers(
@@ -491,11 +562,30 @@ class WorkspaceAgentContext(FinancialContext):
             "rounding_residual": _money_text(ranking.rounding_residual),
             "residual_bound_minor_units": _decimal_text(ranking.residual_bound_minor_units),
             "items": [_contribution_item(row) for row in ranking.rows],
+            "claim_cells": self._contribution_claim_cells(ranking),
             "total_count": len(ranking.rows),
             "complete": True,
+            "coverage": {"contribution_ranking": ranking.status.value == "ok"},
             "interpretation_warning": "Ranked contributions are account-level "
             "variance decompositions, not proven causal relationships.",
+            "note": "Each claim_cells entry is a complete, independently verifiable "
+            "signed-impact fact. The 'value' is the signed contribution to the "
+            "selected line (a cost account's adverse variance is negative).",
         }
+
+    def _contribution_claim_cells(self, ranking: ContributionRanking) -> list[dict[str, object]]:
+        """Return the authenticated signed-impact descriptors of a ranking."""
+        descriptors: list[dict[str, object]] = []
+        for row in ranking.rows:
+            descriptors.extend(
+                claim_cells(
+                    self._fact_pack,
+                    contribution_cell_keys(row.contribution_id),
+                    labels={"impact": "signed contribution"},
+                    account_name=row.account_name,
+                )
+            )
+        return descriptors
 
     def decomposition(self, period: str, *, account: str) -> dict[str, object]:
         """Return rate/volume decomposition for one leaf account."""
@@ -531,9 +621,40 @@ class WorkspaceAgentContext(FinancialContext):
             "assumption_ids": list(result.assumption_ids),
             "evidence_row_ids": list(result.lineage_row_ids),
             "items": [{"account": result.account_id}],
+            "claim_cells": self._decomposition_claim_cells(result, period),
             "total_count": 1,
             "complete": True,
+            "coverage": {
+                "rate": result.rate_variance is not None,
+                "volume": result.volume_variance is not None,
+                "unexplained": result.unexplained is not None,
+            },
+            "interpretation_warning": "Rate, volume and unexplained amounts are an "
+            "arithmetic decomposition; they are not proven causes.",
         }
+
+    def _decomposition_claim_cells(
+        self, result: Decomposition, period: str
+    ) -> list[dict[str, object]]:
+        """Return the authenticated component descriptors of one decomposition."""
+        keys: dict[str, str] = {}
+        roles: list[str] = []
+        if result.rate_variance is not None:
+            roles.append("rate")
+        if result.volume_variance is not None:
+            roles.append("volume")
+        roles.append("unexplained")
+        keys.update(decomposition_cell_keys(result.cell_key, roles))
+        account = result.account_code
+        if account is not None:
+            keys["variance"] = f"{period}:leaf:{account}:variance"
+        labels = {
+            "rate": "rate effect",
+            "volume": "volume effect",
+            "unexplained": "unexplained residual",
+            "variance": "total variance",
+        }
+        return claim_cells(self._fact_pack, keys, labels=labels, account_name=result.account_name)
 
     def compare_periods(
         self, *, metric: str, period: str, basis: str, prior_period: str
@@ -563,7 +684,7 @@ class WorkspaceAgentContext(FinancialContext):
                 f"the comparison is not supported: {error}",
                 code="E_TOOL_UNSUPPORTED_COMPARISON",
             ) from error
-        return _comparison_payload(comparison)
+        return self._comparison_payload(comparison)
 
     def data_quality(self, period: str) -> dict[str, object]:
         """Return recorded data-quality counts, warnings and limitations."""
@@ -652,14 +773,66 @@ class WorkspaceAgentContext(FinancialContext):
             "limitations": list(dict.fromkeys(limitations)),
         }
 
+    def _comparison_payload(self, comparison: PeriodComparison) -> dict[str, object]:
+        """Render a cross-period comparison with authenticated side cells."""
+        current_cell = f"{comparison.cell_key_current}:actual"
+        prior_cell = f"{comparison.cell_key_prior}:actual"
+        labels = {
+            "current": f"actual ({comparison.period})",
+            "prior": f"actual ({comparison.prior_period})",
+        }
+        descriptors = claim_cells(
+            self._fact_pack,
+            {"current": current_cell, "prior": prior_cell},
+            labels=labels,
+            account_name=comparison.account_code,
+        )
+        return {
+            "metric": comparison.metric,
+            "account_id": comparison.account_id,
+            "account_code": comparison.account_code,
+            "metric_identity": comparison.metric_identity,
+            "period": comparison.period,
+            "prior_period": comparison.prior_period,
+            "currency": comparison.currency,
+            "comparison_basis": comparison.comparison_basis,
+            "current": _money_text(comparison.current),
+            "prior": _money_text(comparison.prior),
+            "difference": _money_text(comparison.difference),
+            "missing_reason": comparison.missing_reason,
+            "cell_key_current": current_cell,
+            "cell_key_prior": prior_cell,
+            "claim_cells": descriptors,
+            "evidence_row_ids": list(comparison.lineage_row_ids),
+            "items": [{"metric": comparison.metric}],
+            "total_count": 1,
+            "complete": True,
+            "coverage": {
+                "current": comparison.current is not None,
+                "prior": comparison.prior is not None,
+            },
+            "difference_note": "The cross-period difference is a kernel value with "
+            "no separate fact cell in this evidence contract; cite the current and "
+            "prior actual cells rather than claiming the difference as a fact.",
+        }
+
     def source_evidence(
         self, *, cell_key: str | None = None, contribution_id: str | None = None
     ) -> dict[str, object]:
         """Return bounded lineage and source-row evidence."""
         if cell_key is not None:
-            return self._cell_evidence(cell_key)
+            payload = self._cell_evidence(cell_key)
+            cell = self._fact_pack.cell(cell_key)
+            if cell is not None:
+                payload["claim_cell"] = claim_cell(cell, role="fact")
+            return payload
         assert contribution_id is not None
-        return self._contribution_evidence(contribution_id)
+        payload = self._contribution_evidence(contribution_id)
+        impact_key = f"{contribution_id}:impact"
+        cell = self._fact_pack.cell(impact_key)
+        if cell is not None:
+            payload["claim_cell"] = claim_cell(cell, role="impact")
+        return payload
 
     # -- internals ---------------------------------------------------------
 
@@ -1091,23 +1264,6 @@ def _metric_limitations(
     return limitations
 
 
-def _fact_cell_view(cell: FactCell) -> dict[str, object]:
-    """Render one authenticated fact cell as claim-construction metadata."""
-    return {
-        "cell_key": cell.cell_key,
-        "metric_identity": cell.metric_identity,
-        "account": cell.account_id,
-        "period": cell.period,
-        "currency": cell.currency,
-        "unit": {"kind": cell.unit.kind.value, "scale": cell.unit.scale},
-        "comparison_basis": cell.comparison_basis.value,
-        "direction": cell.direction.value,
-        "value": None if cell.value is None else canonical_decimal(cell.value),
-        "value_reason": cell.value_reason,
-        "dataset": cell.dataset_id,
-    }
-
-
 def _anchor_period(token: str) -> str:
     """Return the last period of a monthly or window claim token."""
     return token.split("..")[-1]
@@ -1230,30 +1386,6 @@ def _contribution_item(row: Contribution) -> dict[str, object]:
         "evidence_status": row.evidence_status,
         "reason": row.reason,
         "evidence_row_ids": [item.row_id for item in row.evidence],
-    }
-
-
-def _comparison_payload(comparison: PeriodComparison) -> dict[str, object]:
-    """Render a cross-period comparison."""
-    return {
-        "metric": comparison.metric,
-        "account_id": comparison.account_id,
-        "account_code": comparison.account_code,
-        "metric_identity": comparison.metric_identity,
-        "period": comparison.period,
-        "prior_period": comparison.prior_period,
-        "currency": comparison.currency,
-        "comparison_basis": comparison.comparison_basis,
-        "current": _money_text(comparison.current),
-        "prior": _money_text(comparison.prior),
-        "difference": _money_text(comparison.difference),
-        "missing_reason": comparison.missing_reason,
-        "cell_key_current": comparison.cell_key_current,
-        "cell_key_prior": comparison.cell_key_prior,
-        "evidence_row_ids": list(comparison.lineage_row_ids),
-        "items": [{"metric": comparison.metric}],
-        "total_count": 1,
-        "complete": True,
     }
 
 

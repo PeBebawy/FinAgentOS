@@ -32,7 +32,12 @@ from pathlib import Path
 from typing import Final
 
 from finagentos.agent.budget import BudgetLimits
+from finagentos.agent.commentary import COMMENTARY_LAYER_VERSION
+from finagentos.agent.contract import CLAIM_CONTRACT_VERSION
+from finagentos.agent.coverage import COVERAGE_VERSION
 from finagentos.agent.providers.base import Provider
+from finagentos.agent.registry import REGISTRY_VERSION
+from finagentos.agent.runtime import SYSTEM_PROMPT_VERSION
 from finagentos.evaluation.dataset import (
     EvaluationDataset,
     Scenario,
@@ -41,6 +46,7 @@ from finagentos.evaluation.dataset import (
 from finagentos.evaluation.fixtures import fixture_factory
 from finagentos.evaluation.harness import ProviderFactory, evaluate_scenario
 from finagentos.evaluation.scoring import (
+    SCORING_VERSION,
     ScenarioOutcome,
     ScenarioScore,
     outcome_from_json,
@@ -364,6 +370,7 @@ class SuiteResult:
     finished_at: str
     plan: tuple[str, ...] = ()
     authorization_id: str | None = None
+    run_label: str = ""
 
     @property
     def outcomes(self) -> tuple[ScenarioOutcome, ...]:
@@ -437,6 +444,7 @@ class SuiteResult:
         return {
             "schema_version": SUITE_SCHEMA_VERSION,
             "suite_id": self.suite_id,
+            "run_label": self.run_label,
             "mode": self.mode,
             "authorization_id": self.authorization_id,
             "dataset": {
@@ -446,6 +454,7 @@ class SuiteResult:
             },
             "subject": {"provider": self.provider, "model": self.model},
             "context": {"snapshot_id": self.snapshot_id, "state_digest": self.state_digest},
+            "evaluation_versions": evaluation_versions(),
             "limits": dict(self.limits),
             "suite_limits": dict(self.suite_limits),
             "started_at": self.started_at,
@@ -458,6 +467,22 @@ class SuiteResult:
         }
 
 
+def evaluation_versions() -> dict[str, str]:
+    """Return the versioned behaviour an evaluation result was produced with.
+
+    The suite id includes these strings, so two runs produced by different
+    scoring, coverage, prompt or contract behaviour never share an identity.
+    """
+    return {
+        "scoring_version": SCORING_VERSION,
+        "coverage_version": COVERAGE_VERSION,
+        "prompt_version": SYSTEM_PROMPT_VERSION,
+        "contract_version": CLAIM_CONTRACT_VERSION,
+        "registry_version": REGISTRY_VERSION,
+        "commentary_version": COMMENTARY_LAYER_VERSION,
+    }
+
+
 def _suite_identity(
     dataset: EvaluationDataset,
     cases: Sequence[Scenario],
@@ -465,10 +490,17 @@ def _suite_identity(
     mode: str,
     provider: str,
     model: str,
+    label: str = "",
 ) -> str:
-    """Return a deterministic suite id for one configuration."""
+    """Return a deterministic suite id for one configuration.
+
+    ``label`` is an operator-supplied, non-secret run label.  It lets an owner
+    repeat the same model/dataset configuration in a new output directory
+    while keeping a distinct, reproducible suite identity.
+    """
     from finagentos.domain.serialization import sha256_hexdigest
 
+    versions = evaluation_versions()
     text = "|".join(
         (
             dataset.dataset_id,
@@ -478,6 +510,11 @@ def _suite_identity(
             provider,
             model,
             ",".join(case.scenario_id for case in cases),
+            versions["scoring_version"],
+            versions["coverage_version"],
+            versions["prompt_version"],
+            versions["contract_version"],
+            label,
         )
     )
     return f"suite-{sha256_hexdigest(text.encode('utf-8'))[:20]}"
@@ -530,6 +567,7 @@ def run_suite(
     now: str | None = None,
     dry_run: bool = False,
     runtime: object | None = None,
+    run_label: str = "",
 ) -> SuiteResult:
     """Run one suite sequentially and persist each completed case.
 
@@ -544,7 +582,9 @@ def run_suite(
     if dry_run:
         plan = tuple(f"{case.scenario_id}: {case.category}/{case.difficulty}" for case in cases)
         return SuiteResult(
-            suite_id=_suite_identity(dataset, cases, mode=mode, provider="none", model="none"),
+            suite_id=_suite_identity(
+                dataset, cases, mode=mode, provider="none", model="none", label=run_label
+            ),
             mode="dry-run",
             dataset_id=dataset.dataset_id,
             dataset_version=dataset.dataset_version,
@@ -560,6 +600,7 @@ def run_suite(
             started_at=started_at,
             finished_at=started_at,
             plan=plan,
+            run_label=run_label,
         )
     if provider_factory is None:
         raise ValueError("a non-dry-run suite needs a provider factory")
@@ -661,7 +702,14 @@ def run_suite(
         )
 
     finished_at = now or datetime.now(UTC).isoformat()
-    suite_id = _suite_identity(dataset, cases, mode=mode, provider=provider_name, model=model_name)
+    suite_id = _suite_identity(
+        dataset,
+        cases,
+        mode=mode,
+        provider=provider_name,
+        model=model_name,
+        label=run_label,
+    )
     result = SuiteResult(
         suite_id=suite_id,
         mode=mode,
@@ -679,6 +727,7 @@ def run_suite(
         started_at=started_at,
         finished_at=finished_at,
         authorization_id=authorization_id,
+        run_label=run_label,
     )
     journal = output_dir / "suite.json"
     journal.write_text(

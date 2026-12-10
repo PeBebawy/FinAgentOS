@@ -6,9 +6,10 @@ actual and the variance facts before a run may claim complete coverage.
 
 This module is deliberately conservative:
 
-* it recognises only a small, documented vocabulary of *aggregate* metric
-  questions;
-* a question that names a leaf account, a driver, a period comparison or an
+* it recognises a small, documented vocabulary of *aggregate* metric
+  questions plus two explicitly named families: a contribution-ranking
+  question and a rate/volume-decomposition question;
+* a question that names a leaf account, a period comparison or an
   open-ended investigation returns no expectation at all, so coverage is
   reported as ``undetermined`` rather than guessed;
 * completeness is decided only from claims the independent verifier sealed.
@@ -22,6 +23,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from finagentos.verify.claims import FinancialClaim
@@ -37,7 +39,10 @@ __all__ = [
 ]
 
 #: Version of the coverage heuristics, recorded with a run.
-COVERAGE_VERSION: Final[str] = "1.0.0"
+#: 1.1.0 adds driver-ranking and rate/volume-decomposition families.
+#: 1.2.0 binds every family to account, period and target identity, and
+#: requires authoritative ranking evidence before ranking coverage is complete.
+COVERAGE_VERSION: Final[str] = "1.2.0"
 
 _AMOUNT_METRICS: Final[tuple[str, ...]] = (
     "gross_profit",
@@ -118,20 +123,40 @@ class CoverageRequirement:
     ("actual revenue, budget revenue, ..."), which is a separate fact from the
     variance.  ``comparison`` means the question asks how the actual compared
     with budget, so a verified variance is required.
+
+    ``family`` extends the same discipline to two more recognised task types:
+    ``"contribution"`` (a ranked signed-impact fact) and ``"decomposition"`` (a
+    rate/volume/unexplained component).  For those families ``metric`` is empty
+    because the question does not name a resolved account code; the verifier
+    still has to seal a fact of that family before coverage is complete.
     """
 
     metric: str
     comparison: bool = False
     percentage: bool = False
     budget: bool = False
+    family: str = "aggregate"
+    roles: tuple[str, ...] = ()
+    target: str | None = None
+    account: str | None = None
+    period: str | None = None
+    direction: str | None = None
+    selection: str | None = None
 
     def to_json(self) -> dict[str, object]:
         """Return the requirement as a canonical JSON object."""
         return {
             "metric": self.metric,
+            "family": self.family,
             "comparison": self.comparison,
             "percentage": self.percentage,
             "budget": self.budget,
+            "roles": list(self.roles),
+            "target": self.target,
+            "account": self.account,
+            "period": self.period,
+            "direction": self.direction,
+            "selection": self.selection,
         }
 
 
@@ -176,22 +201,53 @@ class CoverageReport:
         }
 
 
-def expected_requirements(question: str) -> tuple[CoverageRequirement, ...]:
-    """Return the aggregate metrics a supported question asks for.
+_MONTHS: Final[dict[str, int]] = {
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+}
 
-    Returns an empty tuple when the question is not one of the documented
-    single-metric aggregate task types.  The caller must then report coverage
-    as undetermined rather than complete.
-    """
-    text = " " + re.sub(r"\s+", " ", question.lower()).strip() + " "
-    if any(marker in text for marker in _COMPLEX_MARKERS):
-        return ()
-    comparison = any(marker in text for marker in _COMPARISON_MARKERS)
-    percentage = bool(re.search(r"\bpercent(?:age)?\b|%", text))
-    # An explicit "actual ... budget" enumeration asks for the comparison
-    # amount itself, which a variance claim does not supply.  A bare "compare
-    # with budget" asks only how the two differ, so it does not set this flag.
-    budget = "budget" in text and "actual" in text
+_FAVOURABLE_MARKERS: Final[tuple[str, ...]] = (
+    "most favourably",
+    "most favorably",
+    "largest favourable",
+    "largest favorable",
+    "most favourable",
+    "most favorable",
+)
+_UNFAVOURABLE_MARKERS: Final[tuple[str, ...]] = (
+    "most unfavourably",
+    "most unfavorably",
+    "largest unfavourable",
+    "largest unfavorable",
+    "largest adverse",
+    "most adverse",
+    "biggest unfavourable",
+    "biggest unfavorable",
+)
+
+
+def _period_from_text(text: str) -> str | None:
+    """Return the ``YYYY-MM`` period a question names, or ``None``."""
+    lower = text.lower()
+    for month, index in _MONTHS.items():
+        match = re.search(rf"\b{month}\s+(?P<year>\d{{4}})\b", lower)
+        if match is not None:
+            return f"{match.group('year')}-{index:02d}"
+    return None
+
+
+def _metrics_in_text(text: str) -> list[str]:
+    """Return the documented metric names a question mentions, in order."""
     metrics: list[str] = []
     if "gross margin" in text:
         metrics.append("gross_margin")
@@ -207,16 +263,95 @@ def expected_requirements(question: str) -> tuple[CoverageRequirement, ...]:
         metrics.append("opex")
     if "revenue" in text:
         metrics.append("revenue")
+    return list(dict.fromkeys(metrics))
+
+
+def expected_requirements(question: str) -> tuple[CoverageRequirement, ...]:
+    """Return the metrics a supported question asks for.
+
+    Returns an empty tuple when the question is not one of the documented
+    task types, or when the account/target/direction it asks about cannot be
+    determined conservatively.  The caller must then report coverage as
+    undetermined rather than complete.
+    """
+    text = " " + re.sub(r"\s+", " ", question.lower()).strip() + " "
+    period = _period_from_text(text)
+    decomposition_roles: list[str] = []
+    if "rate effect" in text or "rate variance" in text:
+        decomposition_roles.append("rate")
+    if "volume effect" in text or "volume variance" in text:
+        decomposition_roles.append("volume")
+    if "unexplained" in text or "residual" in text:
+        decomposition_roles.append("unexplained")
+    if decomposition_roles or "decomposition" in text:
+        targets = _metrics_in_text(text)
+        if len(targets) != 1:
+            # Without one unambiguous target metric the components cannot be
+            # bound to an authoritative account; do not guess.
+            return ()
+        return (
+            CoverageRequirement(
+                metric="",
+                family="decomposition",
+                roles=tuple(decomposition_roles or ["rate", "volume", "unexplained"]),
+                target=targets[0],
+                period=period,
+            ),
+        )
+    driver_markers = (
+        "contributed most",
+        "contribution most",
+        "most favourably",
+        "most favorably",
+        "largest driver",
+        "largest unfavourable",
+        "largest unfavorable",
+        "largest favourable",
+        "largest favorable",
+        "biggest driver",
+        "driver of the",
+        "which account contributed",
+    )
+    if any(marker in text for marker in driver_markers):
+        targets = _metrics_in_text(text)
+        favourable = any(marker in text for marker in _FAVOURABLE_MARKERS)
+        unfavourable = any(marker in text for marker in _UNFAVOURABLE_MARKERS)
+        if len(targets) != 1 or favourable == unfavourable:
+            # The requested selection or direction is ambiguous.  A verified
+            # contribution would not prove the requested "largest" fact.
+            return ()
+        return (
+            CoverageRequirement(
+                metric="",
+                family="contribution",
+                roles=("impact",),
+                target=targets[0],
+                period=period,
+                direction="favourable" if favourable else "unfavourable",
+                selection="largest",
+            ),
+        )
+    if any(marker in text for marker in _COMPLEX_MARKERS):
+        return ()
+    comparison = any(marker in text for marker in _COMPARISON_MARKERS)
+    percentage = bool(re.search(r"\bpercent(?:age)?\b|%", text))
+    # An explicit "actual ... budget" enumeration asks for the comparison
+    # amount itself, which a variance claim does not supply.  A bare "compare
+    # with budget" asks only how the two differ, so it does not set this flag.
+    budget = "budget" in text and "actual" in text
+    metrics = _metrics_in_text(text)
     if not metrics:
         return ()
     requirements: list[CoverageRequirement] = []
-    for metric in dict.fromkeys(metrics):
+    for metric in metrics:
         requirements.append(
             CoverageRequirement(
                 metric=metric,
                 comparison=comparison and metric not in _MARGIN_METRICS,
                 percentage=percentage and metric not in _MARGIN_METRICS,
                 budget=budget,
+                target=metric,
+                period=period,
             )
         )
     return tuple(requirements)
@@ -244,30 +379,98 @@ _REQUIRED_ROLE_ORDER: Final[tuple[str, ...]] = (
 )
 
 
-def _claim_metric_role(metric_identity: str) -> tuple[str, str] | None:
-    """Return ``(canonical metric, coverage role)`` for a verified claim."""
+@dataclass(frozen=True, slots=True)
+class _ClaimScope:
+    """The identity a verified claim actually covers.
+
+    Coverage never combines roles that belong to different accounts, periods
+    or target metrics: two verified percentages are not interchangeable just
+    because both are percentages.
+    """
+
+    family: str
+    metric: str
+    role: str
+    account: str | None
+    period: str | None
+    currency: str
+    target: str | None
+    value: Decimal | None
+
+
+def _claim_scope(claim: FinancialClaim) -> _ClaimScope | None:
+    """Return the account/period/target scope of a verified claim identity."""
+    metric_identity = claim.identity.metric_identity
     parts = metric_identity.split(":")
-    if len(parts) < 4:
+    if len(parts) < 3:
         return None
-    if parts[0] == "aggregate" and parts[1] == "pnl" and parts[2] == "month":
-        return parts[3], _COVERAGE_ROLES.get(parts[-1], parts[-1])
-    if parts[0] == "aggregate" and parts[1] == "margin" and parts[2] == "month":
-        return parts[3], _COVERAGE_ROLES.get(parts[-1], parts[-1])
+    value = claim.value
+    if parts[0] == "aggregate" and parts[1] in {"pnl", "margin"} and parts[2] == "month":
+        metric = parts[3]
+        period = parts[4] if len(parts) >= 6 else None
+        role = _COVERAGE_ROLES.get(parts[-1], parts[-1])
+        return _ClaimScope(
+            "aggregate", metric, role, None, period, claim.identity.currency, metric, value
+        )
+    if parts[0] == "contribution" and parts[-1] == "impact" and len(parts) >= 6:
+        return _ClaimScope(
+            "contribution",
+            parts[4],
+            "impact",
+            parts[4],
+            parts[1],
+            claim.identity.currency,
+            parts[3],
+            value,
+        )
+    if parts[0] == "decomposition" and len(parts) >= 4:
+        return _ClaimScope(
+            "decomposition",
+            parts[1],
+            parts[-1],
+            parts[1],
+            parts[2],
+            claim.identity.currency,
+            None,
+            value,
+        )
     if parts[0] == "margin":
-        return parts[1], _COVERAGE_ROLES.get(parts[-1], parts[-1])
+        return _ClaimScope(
+            "aggregate",
+            parts[1],
+            _COVERAGE_ROLES.get(parts[-1], parts[-1]),
+            None,
+            None,
+            claim.identity.currency,
+            parts[1],
+            value,
+        )
     if parts[0] == "pnl":
-        metric = parts[1]
-        last = parts[-1]
-        if last in {"actual", "budget", "pct", "comparison"}:
-            return metric, _COVERAGE_ROLES[last]
-        if len(parts) == 4:
-            # The absolute variance cell uses the line's base identity.
-            return metric, "variance"
+        if parts[1] == "leaf" and len(parts) >= 4:
+            account = parts[2]
+            period = parts[3]
+            role = _COVERAGE_ROLES.get(parts[-1], "variance") if len(parts) >= 5 else "variance"
+            return _ClaimScope(
+                "aggregate", account, role, account, period, claim.identity.currency, account, value
+            )
+        if parts[1] == "total" and len(parts) >= 3:
+            return _ClaimScope(
+                "aggregate",
+                parts[2],
+                "variance",
+                None,
+                None,
+                claim.identity.currency,
+                parts[2],
+                value,
+            )
     return None
 
 
 def _required_roles(requirement: CoverageRequirement) -> set[str]:
     """Return the verified roles one requirement demands."""
+    if requirement.roles:
+        return set(requirement.roles)
     required = {"actual"}
     if requirement.budget:
         required.add("budget")
@@ -285,11 +488,20 @@ def _required_roles(requirement: CoverageRequirement) -> set[str]:
 def _missing_roles(requirement: CoverageRequirement, roles: set[str]) -> list[str]:
     """Return the ordered ``metric:role`` labels still missing."""
     required = _required_roles(requirement)
-    return [
-        f"{requirement.metric}:{role}"
+    subject = requirement.metric or requirement.family
+    ordered = [
+        f"{subject}:{role}"
         for role in _REQUIRED_ROLE_ORDER
         if role in required and role not in roles
     ]
+    ordered.extend(
+        sorted(
+            f"{subject}:{role}"
+            for role in required - set(_REQUIRED_ROLE_ORDER)
+            if role not in roles
+        )
+    )
+    return ordered
 
 
 def _is_satisfied(requirement: CoverageRequirement, roles: set[str]) -> bool:
@@ -297,12 +509,185 @@ def _is_satisfied(requirement: CoverageRequirement, roles: set[str]) -> bool:
     return _required_roles(requirement) <= roles
 
 
+def _decimal_or_none(value: object) -> Decimal | None:
+    """Return a canonical decimal field, or ``None``."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        return None
+
+
+def _is_ranking_payload(payload: dict[str, object]) -> bool:
+    """Return whether a payload is a contribution ranking from the tool."""
+    return (
+        isinstance(payload.get("items"), list)
+        and "selected_account" in payload
+        and "status" in payload
+    )
+
+
+def _ranking_payload(
+    observations: Sequence[dict[str, object]], requirement: CoverageRequirement
+) -> dict[str, object] | None:
+    """Return the authoritative ranking for the requested target and period."""
+    for payload in observations:
+        if not _is_ranking_payload(payload):
+            continue
+        if payload.get("status") != "ok":
+            continue
+        if requirement.target is not None and payload.get("selected_account") != requirement.target:
+            continue
+        if requirement.period is not None and payload.get("period") != requirement.period:
+            continue
+        return payload
+    return None
+
+
+def _top_contributor(items: object, direction: str) -> tuple[str, Decimal] | None:
+    """Return the uniquely extreme ranked account and its signed impact.
+
+    A tie at the extreme means no authored selection can be supported from the
+    ranking, so ``None`` is returned instead of picking arbitrarily.
+    """
+    rows: list[tuple[str, Decimal]] = []
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("is_other") is True:
+            # The reconciled "other" row is a remainder, not a ranked account.
+            continue
+        account = item.get("account_code") or item.get("account_id")
+        signed = _decimal_or_none(item.get("signed_contribution"))
+        if isinstance(account, str) and account and signed is not None:
+            rows.append((account, signed))
+    if not rows:
+        return None
+    if direction == "favourable":
+        best = max(value for _, value in rows)
+    else:
+        best = min(value for _, value in rows)
+    winners = [(account, value) for account, value in rows if value == best]
+    if len(winners) != 1:
+        return None
+    return winners[0]
+
+
+def _contribution_satisfied(
+    requirement: CoverageRequirement,
+    scopes: Sequence[_ClaimScope],
+    observations: Sequence[dict[str, object]],
+) -> bool:
+    """Return whether authoritative ranking evidence supports the selection."""
+    if requirement.direction not in {"favourable", "unfavourable"}:
+        return False
+    payload = _ranking_payload(observations, requirement)
+    if payload is None:
+        return False
+    top = _top_contributor(payload.get("items"), requirement.direction)
+    if top is None:
+        return False
+    account, signed = top
+    period = payload.get("period")
+    currency = payload.get("currency")
+    for scope in scopes:
+        if scope.family != "contribution" or scope.role != "impact":
+            continue
+        if scope.target != requirement.target or scope.account != account:
+            continue
+        if isinstance(period, str) and scope.period != period:
+            continue
+        if isinstance(currency, str) and scope.currency != currency:
+            continue
+        if scope.value == signed:
+            return True
+    return False
+
+
+def _decomposition_payload(
+    observations: Sequence[dict[str, object]], requirement: CoverageRequirement
+) -> dict[str, object] | None:
+    """Return the authoritative decomposition for the requested target."""
+    target = (requirement.target or "").replace("_", " ")
+    for payload in observations:
+        if "has_drivers" not in payload or "account" not in payload:
+            continue
+        if payload.get("has_drivers") is not True:
+            continue
+        if requirement.period is not None and payload.get("period") != requirement.period:
+            continue
+        if requirement.account is not None and payload.get("account") != requirement.account:
+            continue
+        name = payload.get("account_name")
+        if target and (not isinstance(name, str) or target not in name.lower()):
+            continue
+        return payload
+    return None
+
+
+def _decomposition_roles(
+    requirement: CoverageRequirement,
+    scopes: Sequence[_ClaimScope],
+    observations: Sequence[dict[str, object]],
+) -> set[str]:
+    """Return the roles of one coherent decomposition identity."""
+    payload = _decomposition_payload(observations, requirement)
+    if payload is None:
+        return set()
+    account = payload.get("account")
+    period = payload.get("period")
+    return {
+        scope.role
+        for scope in scopes
+        if scope.family == "decomposition" and scope.account == account and scope.period == period
+    }
+
+
+def _decomposition_satisfied(
+    requirement: CoverageRequirement,
+    scopes: Sequence[_ClaimScope],
+    observations: Sequence[dict[str, object]],
+) -> bool:
+    """Return whether one account's components cover the requested roles."""
+    return _is_satisfied(requirement, _decomposition_roles(requirement, scopes, observations))
+
+
+def _aggregate_roles(requirement: CoverageRequirement, scopes: Sequence[_ClaimScope]) -> set[str]:
+    """Return the roles of one coherent aggregate identity.
+
+    Roles from different accounts or periods are never merged: the best single
+    group is returned, so missing labels describe a real, consistent scope.
+    """
+    groups: dict[tuple[str | None, str | None, str], set[str]] = {}
+    for scope in scopes:
+        if scope.family != "aggregate" or scope.metric != requirement.metric:
+            continue
+        if requirement.account is not None and scope.account != requirement.account:
+            continue
+        if requirement.period is not None and scope.period != requirement.period:
+            continue
+        key = (scope.account, scope.period, scope.currency)
+        groups.setdefault(key, set()).add(scope.role)
+    if not groups:
+        return set()
+    return max(groups.values(), key=len)
+
+
 def evaluate_coverage(
     requirements: Sequence[CoverageRequirement],
     claims: Sequence[FinancialClaim],
     verification: VerificationResult | None,
+    observations: Sequence[dict[str, object]] = (),
 ) -> CoverageReport:
-    """Evaluate conservative coverage from verified claims only."""
+    """Evaluate conservative coverage from verified claims only.
+
+    ``observations`` are authoritative tool payloads.  They are used only to
+    bind a ranking or decomposition requirement to the account/period the
+    kernel actually reported; they never verify a claim or supply a value.
+    """
     if not requirements:
         verified = 0 if verification is None else verification.verified_count
         return CoverageReport(
@@ -325,19 +710,34 @@ def evaluate_coverage(
         for verdict in verification.verdicts
         if verdict.status is ClaimStatus.VERIFIED
     }
-    roles_by_metric: dict[str, set[str]] = {}
+    scopes: list[_ClaimScope] = []
     for claim in claims:
         if claim.claim_id not in verified_ids:
             continue
-        parsed = _claim_metric_role(claim.identity.metric_identity)
-        if parsed is None:
-            continue
-        metric, role = parsed
-        roles_by_metric.setdefault(metric, set()).add(role)
+        scope = _claim_scope(claim)
+        if scope is not None:
+            scopes.append(scope)
     covered: list[str] = []
     missing: list[str] = []
     for requirement in requirements:
-        roles = roles_by_metric.get(requirement.metric, set())
+        if requirement.family == "contribution":
+            if _contribution_satisfied(requirement, scopes, observations):
+                covered.append(requirement.family)
+            else:
+                missing.append(f"{requirement.family}:{requirement.selection or 'ranking'}")
+            continue
+        if requirement.family == "decomposition":
+            if _decomposition_satisfied(requirement, scopes, observations):
+                covered.append(requirement.family)
+            else:
+                missing.extend(
+                    _missing_roles(
+                        requirement,
+                        _decomposition_roles(requirement, scopes, observations),
+                    )
+                )
+            continue
+        roles = _aggregate_roles(requirement, scopes)
         if _is_satisfied(requirement, roles):
             covered.append(requirement.metric)
             continue
@@ -368,18 +768,39 @@ def observed_coverage(
     """Return whether tool observations already cover every requirement.
 
     Only a ``get_financial_metric`` payload that carries an explicit, complete
-    coverage object counts.  A refusal, a broad P&L dump or a model statement
-    never does.  The caller may use this to stop offering tools and ask for a
-    final structured answer; it does not verify or promote anything.
+    coverage object counts for an aggregate metric.  A contribution ranking
+    counts only when the tool reports a reconciled ranking; a decomposition
+    counts only for the component roles the question asked about.  A refusal,
+    a broad P&L dump or a model statement never does.  The caller may use this
+    to stop offering tools and ask for a final structured answer; it does not
+    verify or promote anything.
     """
     if not requirements:
         return False
     seen: dict[str, dict[str, object]] = {}
+    family_coverage: dict[str, dict[str, bool]] = {}
     for payload in tool_payloads:
         parsed = _tool_coverage(payload)
         if parsed is not None:
             seen[parsed[0]] = parsed[1]
+        coverage = payload.get("coverage")
+        if isinstance(coverage, dict):
+            flags = {str(key): value is True for key, value in coverage.items()}
+            if "contribution_ranking" in flags:
+                family_coverage.setdefault("contribution", {}).update(flags)
+            if flags.keys() & {"rate", "volume", "unexplained"}:
+                family_coverage.setdefault("decomposition", {}).update(flags)
     for requirement in requirements:
+        if requirement.family == "contribution":
+            coverage = family_coverage.get("contribution", {})
+            if coverage.get("contribution_ranking") is not True:
+                return False
+            continue
+        if requirement.family == "decomposition":
+            coverage = family_coverage.get("decomposition", {})
+            if any(coverage.get(role) is not True for role in requirement.roles):
+                return False
+            continue
         coverage = seen.get(requirement.metric)
         if coverage is None:
             return False

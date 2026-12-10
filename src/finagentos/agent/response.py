@@ -20,11 +20,19 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
 
+from finagentos.agent.commentary import (
+    build_financial_commentary,
+    format_money,
+    format_percentage_points,
+    format_ratio_percent,
+    period_label,
+)
 from finagentos.agent.coverage import CoverageReport
 from finagentos.agent.errors import StopReason
+from finagentos.agent.response_types import VerifiedFact
 from finagentos.agent.types import ToolResult
 from finagentos.domain.canonical import canonical_decimal
-from finagentos.verify.claims import ClaimType, FinancialClaim, UnitKind
+from finagentos.verify.claims import ClaimType, FinancialClaim, NarrativeClaim, UnitKind
 from finagentos.verify.verifier import ClaimStatus, VerificationResult
 
 __all__ = [
@@ -37,67 +45,11 @@ __all__ = [
 
 _PRESENTATION: Final[decimal.Context] = decimal.Context(prec=28, rounding=decimal.ROUND_HALF_UP)
 
-_MONTHS: Final[tuple[str, ...]] = (
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-)
-
 _BASIS_LABELS: Final[dict[str, str]] = {
     "budget_vs_actual": "budget vs actual",
     "prior_vs_actual": "prior vs actual",
     "actual_vs_actual": "actual vs actual",
 }
-
-
-@dataclass(frozen=True, slots=True)
-class VerifiedFact:
-    """A machine-verified numeric statement rendered from typed data."""
-
-    claim_id: str
-    metric_identity: str
-    account_id: str | None
-    period: str
-    currency: str
-    comparison_basis: str
-    direction: str
-    value: str
-    unit: str
-    text: str
-    cell_ids: tuple[str, ...]
-    account_name: str | None = None
-    metric_label: str = ""
-    formatted_value: str = ""
-    evidence_note: str = ""
-
-    def to_json(self) -> dict[str, object]:
-        """Return the fact as a canonical JSON object."""
-        return {
-            "claim_id": self.claim_id,
-            "metric_identity": self.metric_identity,
-            "account": self.account_id,
-            "account_name": self.account_name,
-            "metric_label": self.metric_label,
-            "period": self.period,
-            "currency": self.currency,
-            "comparison_basis": self.comparison_basis,
-            "direction": self.direction,
-            "value": self.value,
-            "formatted_value": self.formatted_value,
-            "unit": self.unit,
-            "text": self.text,
-            "cell_ids": list(self.cell_ids),
-            "evidence_note": self.evidence_note,
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +91,7 @@ class SafeResponse:
     data_quality_limitations: tuple[str, ...]
     verification: VerificationResult | None
     coverage: CoverageReport | None = None
+    financial_commentary: tuple[str, ...] = ()
 
     @property
     def verified_count(self) -> int:
@@ -213,6 +166,7 @@ class SafeResponse:
             "recommendations": list(self.recommendations),
             "kernel_observations": list(self.kernel_observations),
             "data_quality_limitations": list(self.data_quality_limitations),
+            "financial_commentary": list(self.financial_commentary),
             "counts": {
                 "verified": len(self.verified_facts),
                 "unsupported": len(self.unsupported_claims),
@@ -244,11 +198,15 @@ def build_safe_response(
     tool_results: tuple[ToolResult, ...],
     answer_text: str,
     coverage: CoverageReport | None = None,
+    narratives: tuple[NarrativeClaim, ...] = (),
+    question_text: str = "",
 ) -> SafeResponse:
     """Assemble the final answer from verified verdicts and tool output.
 
     ``answer_text`` is model-authored connective prose.  It may be included
     only in the non-fact sections, never in ``verified_facts``.
+    ``narratives`` are explicitly labelled interpretations, hypotheses and
+    recommendations; they are never verified and never rendered as facts.
     """
     facts: list[VerifiedFact] = []
     unsupported: list[ClaimView] = []
@@ -257,6 +215,14 @@ def build_safe_response(
     hypotheses: list[str] = []
     recommendations: list[str] = []
     account_names = _account_names(tool_results)
+
+    for narrative in narratives:
+        if narrative.claim_type is ClaimType.INTERPRETATION:
+            interpretations.append(narrative.text)
+        elif narrative.claim_type is ClaimType.HYPOTHESIS:
+            hypotheses.append(narrative.text)
+        elif narrative.claim_type is ClaimType.RECOMMENDATION:
+            recommendations.append(narrative.text)
 
     verdicts = (
         {}
@@ -299,18 +265,34 @@ def build_safe_response(
             "no financial claim was independently verified, so the financial "
             "question is not answered by this response"
         )
+    commentary = build_financial_commentary(tuple(facts))
+    premise = _premise_observation(question_text, tuple(facts))
+    if premise:
+        commentary = (premise, *commentary)
     summary = _summary(status, facts, unsupported, unverifiable, verification, coverage, rejected)
     if answer_text:
-        # The model's connective text is never a verified fact. It is kept as
-        # an interpretation only when it adds no numeric assertion; a numeric
-        # assertion has to travel as a typed claim and pass verification.
-        if _has_unverified_number(answer_text):
+        # The model's connective text is never a verified fact.  Financial
+        # numeric prose is rendered only by the deterministic commentary layer
+        # from a typed, independently verified claim identity; a value match is
+        # not a semantic identity.  Numeric sentences are therefore dropped,
+        # while qualitative sentences survive as a labelled interpretation.
+        kept: list[str] = []
+        dropped = False
+        for sentence in re.split(r"(?<=[.!?])\s+", answer_text.strip()):
+            if not sentence:
+                continue
+            if _has_financial_number(sentence):
+                dropped = True
+                continue
+            kept.append(sentence)
+        if dropped:
             limitations.append(
-                "model narrative was omitted because it contained a numeric figure "
-                "that was not submitted as a typed, independently verified claim"
+                "model narrative sentences containing financial figures were omitted; "
+                "numeric statements are rendered only from independently verified "
+                "claim identities"
             )
-        else:
-            interpretations.insert(0, answer_text)
+        if kept:
+            interpretations.insert(0, " ".join(kept))
 
     return SafeResponse(
         request_id=request_id,
@@ -327,19 +309,328 @@ def build_safe_response(
         data_quality_limitations=tuple(limitations),
         verification=verification,
         coverage=coverage,
+        financial_commentary=commentary,
     )
 
 
-def _has_unverified_number(text: str) -> bool:
-    """Return whether prose carries a monetary or percentage figure."""
-    return bool(
-        re.search(
-            r"[$€£¥]\s?-?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:%|percent\b)"
-            r"|\b[A-Z]{3}\s?-?\d",
-            text,
-            re.IGNORECASE,
-        )
+_NUMBER_BODY: Final[str] = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_NUMBER_TOKEN: Final[re.Pattern[str]] = re.compile(rf"(?<![\w.-]){_NUMBER_BODY}(?![\w-]|\.\d)")
+
+_MONTH_NAMES: Final[dict[str, int]] = {
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+}
+
+#: Currency codes/symbols recognised in a question figure.  A token is only
+#: attributed to a currency when the text says so explicitly.
+_CURRENCY_SYMBOLS: Final[dict[str, str]] = {"€": "EUR", "$": "USD", "£": "GBP"}
+_SYMBOL_PREFIX: Final[re.Pattern[str]] = re.compile(
+    rf"(?P<symbol>[€$£])\s?(?P<num>{_NUMBER_BODY})(?![\w-]|\.\d)"
+)
+_CODE_PREFIX: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![A-Za-z])(?P<code>EUR|USD|GBP|SEK|NOK|DKK|CHF)\s?(?P<num>{_NUMBER_BODY})"
+    r"(?![\w-]|\.\d)"
+)
+_CODE_SUFFIX: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\w.-])(?P<num>{_NUMBER_BODY})\s?(?P<code>EUR|USD|GBP|SEK|NOK|DKK|CHF)\b"
+)
+_PERCENT_TOKEN: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\w.-])(?P<num>{_NUMBER_BODY})\s?(?:%|percent\b|per\s+cent\b)",
+    re.IGNORECASE,
+)
+_COMPARISON_CUE: Final[re.Pattern[str]] = re.compile(
+    r"variance|above budget|below budget|over budget|under budget|"
+    r"against budget|compared (?:with|to) budget|difference",
+    re.IGNORECASE,
+)
+#: A question that is not asserting a fact (hypothesis, forecast, threshold or
+#: limit) must never be "corrected" from a verified value.
+_NON_ASSERTIVE_CUE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:if|would|could|suppose|assuming|assume|hypothetical|scenario|forecast|"
+    r"projected|budgeted|threshold|materiality|minimum|maximum|at\s+least|"
+    r"at\s+most|up\s+to|limit|cut[\s-]?off)\b",
+    re.IGNORECASE,
+)
+_CORRECTION_NOTE: Final[str] = (
+    "The figure stated for {subject} does not match the independently verified "
+    "value for {period}; the verified value {value} is authoritative and the "
+    "stated figure should not be relied on."
+)
+_UNCERTAINTY_NOTE: Final[str] = (
+    "The question contains a figure that cannot be conservatively matched to an "
+    "independently verified fact; it may be a hypothetical, a threshold, an "
+    "assumption or an incorrect premise. No correction is asserted here, and the "
+    "verified facts below are the authoritative values."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _QuestionFigure:
+    """One financial-looking figure stated in the user's question."""
+
+    value: Decimal
+    currency: str | None = None
+    percent: bool = False
+
+
+def _is_temporal_reference(raw: str, text: str, start: int, end: int) -> bool:
+    """Return whether a bare integer is a date reference, not money.
+
+    Only a four-digit integer in the 1900-2100 range, written without a
+    thousands separator, can be a year.  It is accepted as temporal only when
+    a month name or an explicit year cue is adjacent; every other case is
+    treated as a financial amount, because a false exemption is worse than a
+    suppressed sentence.
+    """
+    if "," in raw or "." in raw:
+        return False
+    try:
+        value = int(raw)
+    except ValueError:
+        return False
+    if not 1900 <= value <= 2100:
+        return False
+    before = text[max(0, start - 24) : start].lower()
+    after = text[end : end + 16].lower()
+    if any(month in before or month in after for month in _MONTH_NAMES):
+        return True
+    return bool(re.search(r"\b(?:in|during|since|fy|fiscal|year)\s*$", before))
+
+
+def _numeric_tokens(text: str) -> tuple[Decimal, ...]:
+    """Return the financial numeric tokens of prose.
+
+    A genuine calendar reference (``November 2026``) is not a financial
+    assertion.  ``EUR 2,000``, ``$1,950`` and ``2,026 above budget`` are
+    financial amounts: the separator or the surrounding context disqualifies a
+    year reading.
+    """
+    tokens: list[Decimal] = []
+    for match in _NUMBER_TOKEN.finditer(text):
+        raw = match.group(0)
+        if _is_temporal_reference(raw, text, *match.span()):
+            continue
+        try:
+            value = Decimal(raw.replace(",", ""))
+        except decimal.InvalidOperation:
+            continue
+        tokens.append(value)
+    return tuple(tokens)
+
+
+def _has_financial_number(text: str) -> bool:
+    """Return whether prose asserts a financial figure."""
+    return bool(_numeric_tokens(text))
+
+
+def _question_figures(text: str) -> tuple[_QuestionFigure, ...]:
+    """Return the financial figures stated in a question, with their unit."""
+    figures: list[_QuestionFigure] = []
+    spans: list[tuple[int, int]] = []
+
+    def _add(value: Decimal, *, currency: str | None, percent: bool, span: tuple[int, int]) -> None:
+        figures.append(_QuestionFigure(value=value, currency=currency, percent=percent))
+        spans.append(span)
+
+    for match in _PERCENT_TOKEN.finditer(text):
+        try:
+            value = Decimal(match.group("num").replace(",", ""))
+        except decimal.InvalidOperation:
+            continue
+        _add(value, currency=None, percent=True, span=match.span())
+    for pattern, code_group in (
+        (_SYMBOL_PREFIX, "symbol"),
+        (_CODE_PREFIX, "code"),
+        (_CODE_SUFFIX, "code"),
+    ):
+        for match in pattern.finditer(text):
+            span = match.span()
+            if any(
+                other_start < span[1] and span[0] < other_end for other_start, other_end in spans
+            ):
+                continue
+            try:
+                value = Decimal(match.group("num").replace(",", ""))
+            except decimal.InvalidOperation:
+                continue
+            raw_code = match.group(code_group)
+            currency = _CURRENCY_SYMBOLS[raw_code] if code_group == "symbol" else raw_code.upper()
+            _add(value, currency=currency, percent=False, span=span)
+    for match in _NUMBER_TOKEN.finditer(text):
+        span = match.span()
+        if any(other_start < span[1] and span[0] < other_end for other_start, other_end in spans):
+            continue
+        raw = match.group(0)
+        if _is_temporal_reference(raw, text, *span):
+            continue
+        try:
+            value = Decimal(raw.replace(",", ""))
+        except decimal.InvalidOperation:
+            continue
+        _add(value, currency=None, percent=False, span=span)
+    return tuple(figures)
+
+
+def _period_in_text(text: str) -> str | None:
+    """Return the ``YYYY-MM`` period a question names, or ``None``."""
+    lower = text.lower()
+    for month, index in _MONTH_NAMES.items():
+        for match in re.finditer(rf"\b{month}\s+(?P<year>\d{{4}})\b", lower):
+            return f"{match.group('year')}-{index:02d}"
+    return None
+
+
+def _metric_keyword(fact: VerifiedFact) -> str:
+    """Return the documented words that name a verified fact's metric."""
+    if fact.account_name:
+        return fact.account_name
+    parts = fact.metric_identity.split(":")
+    if len(parts) >= 4 and parts[0] == "aggregate" and parts[1] == "pnl":
+        return {
+            "revenue": "total revenue",
+            "cogs": "cost of goods sold",
+            "gross_profit": "gross profit",
+            "opex": "operating expenses",
+            "operating_result": "operating result",
+        }.get(parts[3], "")
+    if len(parts) >= 4 and parts[0] == "aggregate" and parts[1] == "margin":
+        return parts[3].replace("_", " ")
+    if parts[0] == "margin":
+        return parts[1].replace("_", " ")
+    if parts[0] == "pnl" and len(parts) >= 3:
+        return _humanise(parts[2])
+    return fact.metric_label.replace("_", " ").lower()
+
+
+_FACT_ROLES: Final[dict[str, str]] = {
+    "actual": "actual",
+    "comparison": "budget",
+    "budget": "budget",
+    "variance": "variance",
+    "variance_pct": "variance_pct",
+    "pct": "variance_pct",
+    "percentage": "variance_pct",
+    "difference": "difference",
+}
+
+
+def _fact_role(fact: VerifiedFact) -> str:
+    """Return the comparison role a verified fact identity carries."""
+    parts = fact.metric_identity.split(":")
+    last = parts[-1]
+    if last in _FACT_ROLES:
+        return _FACT_ROLES[last]
+    if parts[0] == "pnl" and parts[1] == "leaf" and len(parts) == 4:
+        # The absolute variance cell uses the line's base identity.
+        return "variance"
+    return ""
+
+
+def _fact_matches_figure(
+    fact: VerifiedFact,
+    figure: _QuestionFigure,
+    question_lower: str,
+    period: str | None,
+) -> bool:
+    """Return whether a question figure makes a claim about this fact's identity.
+
+    This is deliberately narrow.  The metric, unit, comparison role, period and
+    currency all have to line up.  A numeric coincidence alone never binds a
+    question figure to a verified fact.
+    """
+    keyword = _metric_keyword(fact).lower()
+    if not keyword or keyword not in question_lower:
+        return False
+    role = _fact_role(fact)
+    comparison = bool(_COMPARISON_CUE.search(question_lower))
+    if role in {"variance", "difference", "variance_pct"}:
+        if not comparison:
+            return False
+    elif role == "actual":
+        if comparison:
+            return False
+    else:
+        return False
+    ratio_fact = fact.unit.startswith("ratio") or fact.metric_identity.startswith(
+        ("aggregate:margin:", "margin:")
     )
+    if figure.percent != ratio_fact:
+        return False
+    if figure.currency is not None and figure.currency != fact.currency:
+        return False
+    return not (period is not None and fact.period != period)
+
+
+def _figure_equals_fact(figure: _QuestionFigure, fact: VerifiedFact) -> bool:
+    """Return whether a question figure restates the verified value."""
+    try:
+        payload = Decimal(fact.value)
+    except decimal.InvalidOperation:
+        return False
+    candidates = {payload}
+    if fact.unit.startswith("ratio") or fact.metric_identity.startswith(
+        ("aggregate:margin:", "margin:")
+    ):
+        with decimal.localcontext(_PRESENTATION):
+            presented = payload * Decimal(100)
+        candidates.add(presented)
+        candidates.add(presented.quantize(Decimal("0.01")))
+    return any(figure.value == candidate for candidate in candidates)
+
+
+def _premise_observation(question_text: str, facts: Sequence[VerifiedFact]) -> str | None:
+    """Describe an untrusted figure in the question without inventing a verdict.
+
+    A figure is only declared incorrect when its financial identity (metric,
+    comparison role, period and currency) conservatively matches one verified
+    fact and its value differs.  Hypotheticals, thresholds, assumptions and
+    coincidentally equal values of another metric are reported as uncertainty,
+    never as a correction.  The note never repeats the untrusted amount.
+    """
+    figures = _question_figures(question_text)
+    if not figures or not facts:
+        return None
+    if _NON_ASSERTIVE_CUE.search(question_text):
+        # A hypothetical, forecast, threshold or limit is not a false premise.
+        return _UNCERTAINTY_NOTE
+    lower = question_text.lower()
+    period = _period_in_text(question_text)
+    corrections: list[str] = []
+    ambiguous = False
+    for figure in figures:
+        matches = [fact for fact in facts if _fact_matches_figure(fact, figure, lower, period)]
+        if not matches:
+            ambiguous = True
+            continue
+        if any(_figure_equals_fact(figure, fact) for fact in matches):
+            continue
+        if len(matches) == 1:
+            fact = matches[0]
+            subject = fact.account_name or fact.metric_label or "the stated metric"
+            corrections.append(
+                _CORRECTION_NOTE.format(
+                    subject=subject,
+                    period=period_label(fact.period),
+                    value=fact.formatted_value or fact.value,
+                )
+            )
+        else:
+            ambiguous = True
+    if corrections and not ambiguous:
+        return corrections[0]
+    if corrections or ambiguous:
+        return _UNCERTAINTY_NOTE
+    return None
 
 
 def _verified_fact(claim: FinancialClaim, account_names: dict[str, str]) -> VerifiedFact:
@@ -351,17 +642,24 @@ def _verified_fact(claim: FinancialClaim, account_names: dict[str, str]) -> Veri
         else account_names.get(identity.account_id, identity.account_id)
     )
     metric_label, measure = _metric_parts(identity.metric_identity, account_name)
-    formatted = _format_value(
-        claim.value, identity.unit.kind, identity.metric_identity, identity.currency
+    is_margin_difference = identity.metric_identity.startswith(
+        "aggregate:margin:"
+    ) and identity.metric_identity.endswith(":difference")
+    formatted = (
+        format_percentage_points(claim.value)
+        if is_margin_difference
+        else _format_value(
+            claim.value, identity.unit.kind, identity.metric_identity, identity.currency
+        )
     )
-    period_label = _period_label(identity.period)
+    period_text = period_label(identity.period)
     basis_label = _BASIS_LABELS.get(identity.comparison_basis.value)
     direction = identity.direction.value.replace("_", " ")
     evidence_note = _evidence_note(claim)
     subject = account_name or metric_label or _humanise(identity.metric_identity)
     if measure:
         subject = f"{subject}: {measure}"
-    parts = [f"{subject} for {period_label}"]
+    parts = [f"{subject} for {period_text}"]
     if basis_label:
         parts.append(f"({basis_label})")
     text = f"{' '.join(parts)} was {formatted}"
@@ -378,7 +676,7 @@ def _verified_fact(claim: FinancialClaim, account_names: dict[str, str]) -> Veri
         comparison_basis=identity.comparison_basis.value,
         direction=identity.direction.value,
         value=claim.canonical_value,
-        unit=f"{identity.unit.kind}"
+        unit=("percentage_points" if is_margin_difference else f"{identity.unit.kind}")
         + (f" x10^{identity.unit.scale}" if identity.unit.scale else ""),
         text=" ".join(text.split()),
         cell_ids=claim.evidence.cell_ids,
@@ -454,10 +752,20 @@ def _metric_parts(metric_identity: str, account_name: str | None) -> tuple[str, 
             return label, measure
         if family == "margin":
             label = _humanise(name).capitalize()
-            return label, {"difference": "difference"}.get(role, "")
+            return label, {
+                "actual": "actual",
+                "comparison": "comparison",
+                "difference": "difference",
+            }.get(role, "")
     if parts[0] == "pnl" and len(parts) >= 3:
         if parts[1] == "leaf":
-            return account_name or parts[2], "budget variance"
+            account = account_name or parts[2]
+            role = {
+                "actual": "actual",
+                "budget": "comparison",
+                "pct": "relative variance",
+            }.get(parts[-1], "budget variance")
+            return account, role
         if parts[1] == "total":
             return _humanise(parts[2]), "variance"
     if parts[0] == "margin":
@@ -478,18 +786,6 @@ def _humanise(token: str) -> str:
     """Render an identifier as readable words without inventing meaning."""
     cleaned = token.replace(":", " ").replace("_", " ").replace("-", " ").strip()
     return " ".join(cleaned.split())
-
-
-def _period_label(period: str) -> str:
-    """Render ``YYYY-MM`` as a readable month, leaving other shapes intact."""
-    try:
-        year, month = period.split("-", 1)
-        index = int(month)
-    except (ValueError, AttributeError):
-        return period
-    if year.isdigit() and 1 <= index <= 12:
-        return f"{_MONTHS[index - 1]} {year}"
-    return period
 
 
 def _evidence_note(claim: FinancialClaim) -> str:
@@ -515,20 +811,15 @@ def _format_value(
         or metric_identity.startswith("margin:")
         or metric_identity.startswith("aggregate:margin:")
     ):
-        with decimal.localcontext(_PRESENTATION):
-            presented = value * Decimal(100)
-            return f"{presented.quantize(Decimal('0.01'))}%"
+        return format_ratio_percent(value)
     if kind is UnitKind.CURRENCY:
-        return _format_currency(value, currency)
+        return format_money(value, currency)
     return canonical_decimal(value)
 
 
 def _format_currency(value: Decimal, currency: str = "") -> str:
     """Format an exact decimal amount with grouping and a currency prefix."""
-    with decimal.localcontext(_PRESENTATION):
-        quantized = value.quantize(Decimal("0.01"))
-    rendered = f"{quantized:,}"
-    return f"{currency} {rendered}".strip()
+    return format_money(value, currency)
 
 
 def _view(claim: FinancialClaim, status: ClaimStatus, reasons: tuple[object, ...]) -> ClaimView:

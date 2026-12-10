@@ -142,7 +142,9 @@ def assess_commentary(outcomes: Sequence[ScenarioOutcome]) -> CommentaryAssessme
             CaseCommentary(
                 scenario_id=outcome.scenario_id,
                 verified_fact_count=len(outcome.fact_texts),
-                deterministic_observation_count=len(outcome.kernel_observations),
+                deterministic_observation_count=(
+                    len(outcome.kernel_observations) + len(outcome.commentary)
+                ),
                 interpretation_count=len(outcome.interpretations),
                 hypothesis_count=len(outcome.hypotheses),
                 recommendation_count=len(outcome.recommendations),

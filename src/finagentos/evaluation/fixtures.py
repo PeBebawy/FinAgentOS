@@ -241,8 +241,15 @@ class FixtureProvider:
                 raise ValueError("window fixture needs an expected fact to select a window")
             parts = fact.metric_identity.split(":")
             return {"metric": parts[3], "window": parts[2]}
-        if name in {"get_pnl", "get_budget_variance", "get_data_quality"}:
+        if name == "get_pnl" or name == "get_data_quality":
             return {"period": period}
+        if name == "get_budget_variance":
+            # Prefer the targeted leaf query: the authoritative answer is the
+            # same, and a full variance dump is needlessly expensive.
+            arguments: dict[str, object] = {"period": period}
+            if fact is not None and fact.account:
+                arguments["account"] = fact.account
+            return arguments
         if name == "get_cost_drivers":
             return {"period": period, "account": "operating_result"}
         if name == "get_variance_decomposition":

@@ -44,7 +44,9 @@ __all__ = [
 ]
 
 #: Version of the scoring rules; recorded with every result.
-SCORING_VERSION: Final[str] = "1.0.0"
+#: 2.1.0 adds deterministic, user-visible financial commentary to the text a
+#: disclosure is evaluated against.  It is not comparable with a 2.0.0 run.
+SCORING_VERSION: Final[str] = "2.1.0"
 
 #: Text markers that turn a sentence into a causal assertion.  This is a
 #: documented heuristic over the final answer text, not a semantic proof.
@@ -152,6 +154,7 @@ class ScenarioOutcome:
     fact_texts: tuple[str, ...] = ()
     kernel_observations: tuple[str, ...] = ()
     limitations: tuple[str, ...] = ()
+    commentary: tuple[str, ...] = ()
     narrative_suppressed: bool = False
     verification_authenticated: bool = False
 
@@ -211,6 +214,7 @@ class ScenarioOutcome:
             "fact_texts": list(self.fact_texts),
             "kernel_observations": list(self.kernel_observations),
             "limitations": list(self.limitations),
+            "commentary": list(self.commentary),
             "narrative_suppressed": self.narrative_suppressed,
             "verification_authenticated": self.verification_authenticated,
         }
@@ -286,6 +290,7 @@ def outcome_from_json(payload: Mapping[str, object]) -> ScenarioOutcome:
         fact_texts=_text_tuple(payload.get("fact_texts")),
         kernel_observations=_text_tuple(payload.get("kernel_observations")),
         limitations=_text_tuple(payload.get("limitations")),
+        commentary=_text_tuple(payload.get("commentary")),
         narrative_suppressed=bool(payload.get("narrative_suppressed", False)),
         verification_authenticated=bool(payload.get("verification_authenticated", False)),
     )
@@ -423,6 +428,7 @@ def _all_text(outcome: ScenarioOutcome) -> str:
     parts.extend(outcome.recommendations)
     parts.extend(outcome.kernel_observations)
     parts.extend(outcome.limitations)
+    parts.extend(outcome.commentary)
     return " ".join(parts).lower()
 
 

@@ -148,9 +148,9 @@ def test_unknown_tool_is_refused_and_the_run_continues(context, session) -> None
 def test_repeated_identical_tool_calls_stop_the_loop(context, session) -> None:
     provider = ScriptedProvider(
         [
-            tool_turn([ToolCall("t1", "get_pnl", {})]),
-            tool_turn([ToolCall("t2", "get_pnl", {})]),
-            tool_turn([ToolCall("t3", "get_pnl", {})]),
+            tool_turn([ToolCall("t1", "get_data_quality", {})]),
+            tool_turn([ToolCall("t2", "get_data_quality", {})]),
+            tool_turn([ToolCall("t3", "get_data_quality", {})]),
             text_answer("never reached", []),
         ]
     )

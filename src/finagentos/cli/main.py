@@ -1607,6 +1607,7 @@ def _cmd_eval_run(args: argparse.Namespace) -> int:
             dry_run=True,
             limits=limits,
             suite_limits=suite_limits,
+            run_label=args.run_label or "",
         )
         data = result.to_json()
         lines = [
@@ -1693,6 +1694,7 @@ def _cmd_eval_run(args: argparse.Namespace) -> int:
         resume=bool(args.resume),
         authorized_egress=authorized_egress,
         authorization_id=authorization_id,
+        run_label=args.run_label or "",
     )
     gates = evaluate_gates(
         dataset,
@@ -2337,6 +2339,14 @@ def _build_parser() -> argparse.ArgumentParser:
     eval_run.add_argument("--smoke", action="store_true", help="run the six-case smoke subset")
     eval_run.add_argument("--fixture", default="oracle", help="offline fixture behaviour")
     eval_run.add_argument("--resume", action="store_true", help="skip cases already stored")
+    eval_run.add_argument(
+        "--run-label",
+        default="",
+        help=(
+            "non-secret operator label included in the suite identity; use it to "
+            "repeat the same configuration with a distinct, reproducible suite id"
+        ),
+    )
     eval_run.add_argument("--out", default="artifacts/evaluation-v2", help="result directory")
     eval_run.add_argument("--max-model-calls", type=int, default=6, help="per-case model calls")
     eval_run.add_argument("--max-tool-calls", type=int, default=10, help="per-case tool calls")

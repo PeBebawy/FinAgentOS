@@ -32,6 +32,7 @@ from finagentos.app.agent_service import build_agent_session, open_agent_context
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.evaluation.dataset import EvaluationDataset, Scenario
 from finagentos.evaluation.scoring import (
+    SCORING_VERSION,
     ScenarioOutcome,
     ScenarioScore,
     SubmittedClaim,
@@ -244,6 +245,7 @@ def outcome_from_run(
         fact_texts=tuple(fact.text for fact in response.verified_facts),
         kernel_observations=response.kernel_observations,
         limitations=response.data_quality_limitations,
+        commentary=response.financial_commentary,
         narrative_suppressed=narrative_suppressed,
         verification_authenticated=(
             response.verification is not None and response.verification.is_authenticated
@@ -381,7 +383,7 @@ def evaluate_dataset(
         model_version=model_version,
         registry_version=registry_version,
         verification_version=verification_version,
-        scoring_version="1.0.0",
+        scoring_version=SCORING_VERSION,
         scores=tuple(scores),
         outcomes=tuple(outcomes),
         limits=resolved_limits,

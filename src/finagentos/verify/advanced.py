@@ -42,11 +42,13 @@ from finagentos.kernel.aggregate import (
     aggregate_metric,
 )
 from finagentos.kernel.digest import state_digest as kernel_state_digest
+from finagentos.kernel.pnl import pnl_lines
 from finagentos.kernel.snapshot import Snapshot
+from finagentos.kernel.variance import variance_lines
 from finagentos.verify.claims import ComparisonBasis, Direction, Unit, UnitKind
 from finagentos.verify.errors import FactPackError
 from finagentos.verify.fact_pack import FactCell, FactPack, FactPackProvenance
-from finagentos.verify.fact_pack_builder import _cell_from_record
+from finagentos.verify.fact_pack_builder import _cell_from_record, _pnl_cells, _variance_cells
 
 __all__ = [
     "ADVANCED_METRICS",
@@ -643,6 +645,23 @@ def fact_pack_from_snapshot_with_advanced(
         if cell.cell_key not in existing_keys:
             cells.append(cell)
             existing_keys.add(cell.cell_key)
+    # P&L line cells are persisted for the reporting period only.  A
+    # cross-period tool must cite the *other* period's line cell, so the same
+    # kernel recomputation that produced the persisted cells is repeated here
+    # for every other period.  Keys are identical in shape and are added only
+    # when the stored snapshot does not already carry them.
+    for other_period in _snapshot_periods(snapshot):
+        statement = pnl_lines(snapshot, other_period)
+        for line in statement.lines:
+            for cell in _pnl_cells(line, snapshot, snapshot_id):
+                if cell.cell_key not in existing_keys:
+                    cells.append(cell)
+                    existing_keys.add(cell.cell_key)
+        for variance in variance_lines(snapshot, other_period, statement):
+            for cell in _variance_cells(variance, snapshot_id):
+                if cell.cell_key not in existing_keys:
+                    cells.append(cell)
+                    existing_keys.add(cell.cell_key)
     return FactPack._trusted(
         provenance=FactPackProvenance.SNAPSHOT_VERIFIED,
         snapshot_id=header.id,

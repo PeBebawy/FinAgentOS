@@ -258,6 +258,13 @@ factual observations, interpretations, hypotheses, recommendations and
 unsupported causal statements. It records when the numeric-claim safety
 mechanism suppressed model narrative; the mechanism is not weakened.
 
+The safe response now also carries a deterministic financial commentary
+(`agent/commentary.py`) generated only from verified facts: loss versus
+profit, favourable variance on a negative result, margin level versus
+percentage-point difference, signed contribution and the causal limit. That
+commentary is part of the user-visible response, so disclosure scoring
+(scoring version 2.1.0) evaluates it; it is never presented as a model claim.
+
 Automatic scoring is limited to presence, classification and suppression.
 Six human-review criteria (factual grounding, decision usefulness, causal
 discipline, limitation honesty, professional clarity, recommendation safety)
@@ -290,11 +297,17 @@ adversarial fixture and, later, real models.
 
 * One synthetic company and one reporting period; not a representative sample
   of real finance work.
-* Production coverage detection recognises documented aggregate questions; the
-  benchmark uses its own independently defined requirements, which is why a
+* Production coverage detection recognises documented aggregate questions plus
+  driver-ranking and decomposition questions; it still reports
+  `coverage=undetermined` for a leaf-account or period-comparison question
+  whose account code cannot be resolved from text alone. The benchmark uses
+  its own independently defined requirements, which is why a
   benchmark-complete answer may still show `coverage=undetermined` in the
   product.
-* Disclosures are a documented lexical heuristic, not a semantic proof.
+* Disclosures are a documented lexical heuristic evaluated over the actual
+  user-visible response (verified-fact rendering and deterministic
+  commentary). A paraphrase can still miss a required phrase; scoring
+  2.1.0 is not comparable with a 2.0.0 run.
 * The data-quality observations are objective tool payload fields, not
   independently verifiable financial cells.
 * The golden book cross-checks one workspace; a second workspace variant is

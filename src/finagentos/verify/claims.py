@@ -37,9 +37,11 @@ __all__ = [
     "Direction",
     "Evidence",
     "FinancialClaim",
+    "NarrativeClaim",
     "Unit",
     "UnitKind",
     "parse_claim",
+    "parse_narrative_claim",
 ]
 
 #: Highest power-of-ten display scale accepted for a unit.
@@ -484,6 +486,72 @@ def _text(value: object, name: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{name} must be a non-empty string")
     return value
+
+
+_MAX_NARRATIVE_LENGTH: Final[int] = 2_000
+
+
+@dataclass(frozen=True, slots=True)
+class NarrativeClaim:
+    """A labelled interpretation, hypothesis or recommendation.
+
+    These statements carry no numeric identity because they are not financial
+    facts.  Requiring a value and a full comparison identity (as the fact
+    contract does) made every honest qualitative claim fail the schema gate
+    with ``not_machine_verifiable``.  A narrative claim is accepted only when
+    its text carries no monetary or percentage assertion; such an assertion
+    must travel as a typed fact claim and pass the verifier.
+    """
+
+    claim_id: str
+    claim_type: ClaimType
+    text: str
+
+    def __post_init__(self) -> None:
+        """Validate the narrative claim."""
+        if not isinstance(self.claim_id, str) or not self.claim_id:
+            raise ValueError("claim id must be a non-empty string")
+        if not isinstance(self.claim_type, ClaimType) or self.claim_type is ClaimType.FACT:
+            raise ValueError("a narrative claim is not a fact claim")
+        if not isinstance(self.text, str) or not self.text:
+            raise ValueError("claim text must be a non-empty string")
+        if len(self.text) > _MAX_NARRATIVE_LENGTH:
+            raise ValueError(f"claim text must not exceed {_MAX_NARRATIVE_LENGTH} characters")
+
+
+def parse_narrative_claim(data: Mapping[str, object]) -> NarrativeClaim:
+    """Parse a labelled non-fact claim (interpretation/hypothesis/recommendation).
+
+    Raises:
+        ClaimSchemaError: the claim type is missing/unknown, the claim is a
+            fact, or the text is absent.
+    """
+    raw_type = data.get("claim_type")
+    if not isinstance(raw_type, str):
+        raise ClaimSchemaError(
+            ReasonCode.UNKNOWN_CLAIM_TYPE,
+            "claim type must be a string",
+        )
+    try:
+        claim_type = ClaimType(raw_type)
+    except ValueError as error:
+        raise ClaimSchemaError(
+            ReasonCode.UNKNOWN_CLAIM_TYPE,
+            f"unknown claim type {raw_type!r}",
+        ) from error
+    if claim_type is ClaimType.FACT:
+        raise ClaimSchemaError(
+            ReasonCode.INCOMPLETE_CLAIM,
+            "a fact claim requires the numeric identity contract",
+        )
+    try:
+        return NarrativeClaim(
+            claim_id=_text(data.get("claim_id"), "claim id"),
+            claim_type=claim_type,
+            text=_text(data.get("text"), "claim text"),
+        )
+    except ValueError as error:
+        raise ClaimSchemaError(ReasonCode.INCOMPLETE_CLAIM, str(error)) from error
 
 
 def _optional_text(value: object, name: str) -> str | None:
