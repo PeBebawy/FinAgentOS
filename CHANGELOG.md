@@ -1,8 +1,16 @@
 # Changelog
 
-All notable changes to FinAgentOS. Versions follow semantic versioning. `1.0.0`
-is prepared in this repository; nothing is committed, tagged, pushed or published
-by the documentation work recorded here.
+All notable changes to FinAgentOS. Versions follow semantic versioning.
+
+## 1.0.1 — MIT licensing and public-release preparation
+
+- Adopt the MIT License and declare SPDX `MIT` package metadata.
+- Include the license in new Python distributions.
+- Align Python and frontend version metadata at `1.0.1`.
+- Clarify historical release evidence and generalize owner-specific installation paths.
+- No financial or agent logic, verifier rules, runtime dependencies, or UI
+  functionality changed. New package validation and publication are pending.
+- The original `v1.0.0` tag and release are preserved.
 
 ## 1.0.0 — validated release (version promotion)
 
@@ -41,7 +49,9 @@ verifier rule, test, dependency or UI feature changed.
 - Every RC1 benchmark, regression and packaging result below remains attributed
   to the release-candidate tree and wheel, not to a rebuilt `1.0.0` package.
 - `Development Status :: 4 - Beta` retained deliberately.
-- No `1.0.0` wheel or sdist was built, so no `1.0.0` checksum is recorded.
+- At the documentation checkpoint, no `1.0.0` wheel or sdist had been built.
+  The owner subsequently built and clean-installed 1.0.0 and published its
+  GitHub release. The historical RC1 checksum is not a 1.0.0 checksum.
 
 ## 1.0.0-rc.1 — Sprint 2 release candidate
 

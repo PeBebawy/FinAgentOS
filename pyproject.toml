@@ -4,11 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "finagentos"
-version = "1.0.0"
+version = "1.0.1"
 description = "FinAgentOS — deterministic financial analysis workspace with an independently verified AI analyst"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = { text = "Proprietary — all rights reserved" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "FinAgentOS contributors" }]
 keywords = ["finance", "fp&a", "deterministic", "variance-analysis"]
 classifiers = [
@@ -17,7 +18,6 @@ classifiers = [
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
-  "License :: Other/Proprietary License",
   "Typing :: Typed",
 ]
 # Runtime dependency of the financial core: XLSX read/write only.

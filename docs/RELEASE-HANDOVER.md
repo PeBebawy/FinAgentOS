@@ -1,8 +1,11 @@
 # Release handover — v1.0.0-rc.1
 
-Status: **release candidate validated; promotion to `1.0.0` is prepared but not
-performed.** The version strings still say `1.0.0rc1`. Nothing in this document
-was executed against a remote, and no credential is included.
+**Historical release-candidate handover.** The steps below describe the
+pre-promotion checkpoint, not current repository state. The owner since promoted
+and published `v1.0.0`. Version `1.0.1` prepares MIT licensing for public
+availability. Follow the current [README](../README.md) and
+[installation guide](INSTALLATION.md) for active instructions. Do not repeat the
+old promotion or retag `v1.0.0`.
 
 ## Suggested GitHub release title
 
