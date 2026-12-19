@@ -4,11 +4,16 @@
 and an independently verified AI analyst. Local-first, offline-capable,
 synthetic demo data only.**
 
-[License: MIT](LICENSE) · [Original v1.0.0 release](https://github.com/PeBebawy/FinAgentOS/releases/tag/v1.0.0)
+[**Try the interactive demo**](https://pebebawy.github.io/FinAgentOS/) · [**Download v1.0.1**](https://github.com/PeBebawy/FinAgentOS/releases/tag/v1.0.1) · [Installation](docs/INSTALLATION.md) · [MIT License](LICENSE)
+
+The browser demo requires no installation or API key. It uses synthetic data
+and precomputed, scripted assistant scenarios; live model analysis is available
+in the local application with explicit provider configuration and authorization.
 
 Version 1.0.1 changes licensing, version metadata and documentation only.
-Its packaging and regression validation must be completed before publishing
-new distribution files. The original release and RC1 benchmark evidence remain historical.
+The owner validated the release, built the wheel and source distribution, and
+published both files. The original v1.0.0 release and RC1 benchmark evidence
+remain historical.
 
 FinAgentOS is a local FP&A workspace. It imports actuals and budgets, computes
 exact P&L, variance, margin, contribution and driver results in one
@@ -26,9 +31,16 @@ who want a reproducible benchmark instead of a demo of model prose.
 
 Evidence below records the owner-validated **RC1** tree (`1.0.0rc1`) and the
 historical `1.0.0` promotion. The owner subsequently built and clean-installed
-the `1.0.0` package and created its GitHub release. The live benchmarks were not
-re-run for 1.0.0 or 1.0.1. No 1.0.1 package or new benchmark result is claimed here.
-Neither evidence set is a production certification.
+the `1.0.0` package and created its GitHub release. The live benchmarks were not re-run for 1.0.0 or 1.0.1. The following
+additional 1.0.1 validation was performed by the owner: 1,223 Python tests and
+9 frontend tests passed; Ruff, formatting, Mypy, and TypeScript passed; the
+production and static-demo builds passed; Northwind's offline oracle scored
+100/100, its adversarial negative control passed, and the 10-test Nordvik
+acceptance suite passed. Both distributions built successfully; their SHA-256
+digests matched GitHub's published release assets. A fresh clean-install test
+of the 1.0.1 wheel has not been reported. The GitHub Pages build and deployment
+completed successfully in [workflow run 50551145270](https://github.com/PeBebawy/FinAgentOS/actions/runs/50551145270).
+These results are not a production certification.
 
 ### RC1 owner-validated evidence (the `1.0.0-rc.1` tree and wheel)
 
