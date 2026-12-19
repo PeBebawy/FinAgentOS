@@ -1,9 +1,14 @@
 # FinAgentOS
 
-**Version `1.0.0` — promoted from the owner-validated release candidate
-`1.0.0-rc.1` by a version-and-documentation change only. Deterministic financial
-analysis with an independently verified AI analyst. Local-first, offline-capable,
+**Version `1.0.1` — MIT-licensed source, with deterministic financial analysis
+and an independently verified AI analyst. Local-first, offline-capable,
 synthetic demo data only.**
+
+[License: MIT](LICENSE) · [Original v1.0.0 release](https://github.com/PeBebawy/FinAgentOS/releases/tag/v1.0.0)
+
+Version 1.0.1 changes licensing, version metadata and documentation only.
+Its packaging and regression validation must be completed before publishing
+new distribution files. The original release and RC1 benchmark evidence remain historical.
 
 FinAgentOS is a local FP&A workspace. It imports actuals and budgets, computes
 exact P&L, variance, margin, contribution and driver results in one
@@ -19,12 +24,11 @@ who want a reproducible benchmark instead of a demo of model prose.
 
 ## Release evidence
 
-Two evidence sets are kept separate and must not be conflated. **RC1** evidence
-was executed by the owner against the release-candidate tree (`1.0.0rc1`) and is
-recorded from the stored artefacts. The **final `1.0.0` package** is a
-version-only promotion of that validated tree: it was not re-benchmarked, and no
-`1.0.0` wheel has been built or checksum-recorded. Neither set is a production
-certification.
+Evidence below records the owner-validated **RC1** tree (`1.0.0rc1`) and the
+historical `1.0.0` promotion. The owner subsequently built and clean-installed
+the `1.0.0` package and created its GitHub release. The live benchmarks were not
+re-run for 1.0.0 or 1.0.1. No 1.0.1 package or new benchmark result is claimed here.
+Neither evidence set is a production certification.
 
 ### RC1 owner-validated evidence (the `1.0.0-rc.1` tree and wheel)
 
@@ -67,7 +71,7 @@ runs, is in `docs/MODEL-BENCHMARKS.md` and `docs/FINAL-RELEASE-AUDIT.md`.
 | Version strings (`pyproject.toml`, `finagentos.__version__`, `web/package.json`, `web/package-lock.json`) | coherent at `1.0.0` |
 | Financial calculations, agent runtime, verifier, tests, dependencies, UI functionality | unchanged from RC1 |
 | Development classifier | `4 - Beta`, intentionally retained |
-| `1.0.0` wheel / sdist rebuild and digest | **NOT RUN**; no `1.0.0` checksum recorded |
+| `1.0.0` wheel / sdist | Owner-built and released; RC1 digest is not the final package checksum |
 | RC1 benchmark results attributed to the promoted package | no — they remain RC1 evidence |
 | Accessibility / cross-browser audit | **NOT RUN** |
 
@@ -432,3 +436,9 @@ a later run. Full detail and limitations: `docs/MODEL-BENCHMARKS.md`.
 
 FinAgentOS is not affiliated with any real company. Every company, account,
 amount and document in the demo is synthetic and generated deterministically.
+
+## License
+
+FinAgentOS source and documentation are licensed under the [MIT License](LICENSE).
+Third-party dependencies retain their respective licenses. The original v1.0.0
+release artifacts retain their historical packaging metadata.
