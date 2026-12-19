@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "finagentos"
-version = "1.0.0rc1"
+version = "1.0.0"
 description = "FinAgentOS — deterministic financial analysis workspace with an independently verified AI analyst"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

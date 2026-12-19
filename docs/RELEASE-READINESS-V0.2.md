@@ -1,5 +1,9 @@
 # FinAgentOS v0.2 — acceptance matrix and release readiness
 
+> **Superseded for the release decision.** This is the v0.2 milestone record.
+> Current release-candidate evidence is in `docs/FINAL-RELEASE-AUDIT.md`; the
+> v0.2 figures below describe that tree, not RC1.
+
 Status vocabulary: **PASS** (executed evidence), **PARTIAL** (implemented with a
 named limitation), **FAIL** (tested and failed), **NOT RUN** (not executed),
 **OUT OF SCOPE** (another milestone).

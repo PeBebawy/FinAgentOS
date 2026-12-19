@@ -2,20 +2,33 @@
 #
 # Create the project-local Python 3.11 virtual environment and install FinAgentOS.
 #
-# Uses the explicit 3.11 interpreter documented in docs/ARCHITECTURE.md section 14.
-# The `python`/`python3` commands on PATH resolve to 3.14 on this machine and are
-# not used. Neither the Hermes installation nor the system Python is modified.
+# Uses Python 3.11. Discovery order:
+#   1. $FINAGENTOS_PYTHON311 (explicit interpreter path)
+#   2. the Windows `py -3.11` launcher
+#   3. `python3.11` on PATH
+# The `python`/`python3` commands on PATH may resolve to a newer version and are
+# not used implicitly. Neither the Hermes installation nor the system Python is
+# modified.
 #
 # Idempotent: re-running updates the existing environment in place.
 
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INTERPRETER="C:/Users/pebeb/AppData/Local/Programs/Python/Python311/python.exe"
 VENV_DIR="${PROJECT_ROOT}/.venv"
 
-if [[ ! -f "${INTERPRETER}" ]]; then
-  echo "Python 3.11 interpreter not found at ${INTERPRETER}." >&2
+if [[ -n "${FINAGENTOS_PYTHON311:-}" ]]; then
+  INTERPRETER="${FINAGENTOS_PYTHON311}"
+elif command -v py >/dev/null 2>&1; then
+  INTERPRETER="$(py -3.11 -c 'import sys; print(sys.executable)' 2>/dev/null | tr -d '\r')"
+else
+  INTERPRETER="$(command -v python3.11 || true)"
+fi
+
+if [[ -z "${INTERPRETER}" || ! -f "${INTERPRETER}" ]]; then
+  echo "Python 3.11 interpreter not found." >&2
+  echo "Set FINAGENTOS_PYTHON311 to the interpreter path, for example:" >&2
+  echo "  FINAGENTOS_PYTHON311=/c/Python311/python.exe ./scripts/bootstrap.sh" >&2
   exit 1
 fi
 

@@ -366,14 +366,18 @@ exactly 30 cases.
   independently verifiable financial cells.
 * The golden book cross-checks one workspace. Sprint 2 adds a second,
   independent synthetic workspace (Nordvik Verkstad, SEK) and an isolated
-  20-case acceptance suite at dataset schema `2.1.0`. It is a plumbing
-  acceptance suite, not a second live benchmark and not a model measurement.
+  20-case acceptance suite at dataset schema `2.1.0`. In the design work it was
+  a plumbing acceptance suite; RC1 also ran it live against DeepSeek V4 Pro
+  (87.830/100), so it is no longer fixture-only.
 * Tool-output prompt injection is covered by the existing adversarial runtime
   tests and by `ADV-04` refusing an instruction-shaped question. Sprint 2 adds
   a hostile descriptive text in a Nordvik source row; the acceptance suite
   proves it is stored as data and changes no computed value.
 * Human semantic quality is not automatically scored.
-* No live call was made in this work. Every model score remains **NOT RUN**.
+* No live call was made in the design work described here. RC1 live results
+  were subsequently supplied by the owner and are recorded in
+  `docs/MODEL-BENCHMARKS.md`; they are measurements of one model, not of the
+  fixture suite.
 
 ## 12. Commands
 

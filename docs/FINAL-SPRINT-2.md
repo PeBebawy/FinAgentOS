@@ -4,6 +4,15 @@ Release candidate: **`1.0.0-rc.1`** (package version `1.0.0rc1`).
 Starting commit: `58878bf`. No commit, tag, push or publish was performed.
 No live provider request was made in this session.
 
+> **Post-handover update.** The owner subsequently executed the validation this
+> handover deferred: 1223 Python tests and 9 frontend tests passed; Ruff,
+> formatting, Mypy and TypeScript were clean; the wheel and sdist were built, the
+> wheel installed into a fresh Python 3.11 environment, and live DeepSeek V4 Pro
+> benchmarks completed on Northwind (97.537/100) and Nordvik (87.830/100), with
+> 14/14 safety gate outcomes. Current release evidence is
+> `docs/FINAL-RELEASE-AUDIT.md`; this document remains the historical engineering
+> handover.
+
 This document records what was changed and why. The complete command-by-command
 validation log with real output is in `docs/FINAL-RELEASE-AUDIT.md`.
 
@@ -318,16 +327,20 @@ No historical artifact was modified.
   pass of the core pages passed.
 - No production certification, compliance or confidential-data suitability.
 
-## 18. Release blockers
+## 18. Release blockers (historical, at handover)
 
-1. **Wheel build and clean-venv installation are NOT RUN.** Owner must run the
-   exact commands in `docs/INSTALLATION.md`.
+1. **Wheel build and clean-venv installation are NOT RUN.** *Closed by the owner:
+   both built; the tested wheel installed into a fresh Python 3.11 environment
+   with a clean `pip check` and a 94-cell demo. The installed UI was not verified.*
 2. **The final 30-case DeepSeek Pro live benchmark is NOT RUN** after these
    changes. The historical 91.998/100 result must not be presented as a
-   measurement of this tree.
-3. **No live run yet on the Nordvik workspace.**
+   measurement of this tree. *Closed by the owner: 97.53679497138937/100,
+   28/30 completed, 7/7 gates.*
+3. **No live run yet on the Nordvik workspace.** *Closed: 87.82955900232608/100,
+   16/20 completed, 7/7 gates.*
 4. Full accessibility and cross-browser audit not performed. A browser smoke
-   pass of the core served pages passed.
+   pass of the core served pages passed. *Still open; not a release blocker for
+   the RC1 promotion, but not claimed as done.*
 
 ## 19. Exact owner validation commands
 
@@ -353,6 +366,10 @@ known DeepSeek Pro failures have a confirmed root cause and a principled fix.
 Publication should wait until the owner has run the full validation sequence,
 the final live benchmarks, the wheel build and a clean installation, and has
 reviewed the served UI.
+
+*Post-handover: the owner has since completed the validation sequence, both
+live benchmarks, the wheel build and the clean installation. See
+`docs/FINAL-RELEASE-AUDIT.md`. The served installed UI remains unverified.*
 
 Safety takes precedence over benchmark score. Nothing in this sprint weakens
 verification, the trust boundary or the honesty of the reported result.

@@ -1,8 +1,9 @@
 # FinAgentOS
 
-**Release candidate `1.0.0-rc.1` — deterministic financial analysis with an
-independently verified AI analyst. Local-first, offline-capable, synthetic demo
-data only.**
+**Version `1.0.0` — promoted from the owner-validated release candidate
+`1.0.0-rc.1` by a version-and-documentation change only. Deterministic financial
+analysis with an independently verified AI analyst. Local-first, offline-capable,
+synthetic demo data only.**
 
 FinAgentOS is a local FP&A workspace. It imports actuals and budgets, computes
 exact P&L, variance, margin, contribution and driver results in one
@@ -15,6 +16,60 @@ The project is a portfolio-grade reference implementation, not a certified
 financial product. It is designed for analysts, engineers and reviewers who want
 to see how a finance-grade agent can be bounded and audited, and for evaluators
 who want a reproducible benchmark instead of a demo of model prose.
+
+## Release evidence
+
+Two evidence sets are kept separate and must not be conflated. **RC1** evidence
+was executed by the owner against the release-candidate tree (`1.0.0rc1`) and is
+recorded from the stored artefacts. The **final `1.0.0` package** is a
+version-only promotion of that validated tree: it was not re-benchmarked, and no
+`1.0.0` wheel has been built or checksum-recorded. Neither set is a production
+certification.
+
+### RC1 owner-validated evidence (the `1.0.0-rc.1` tree and wheel)
+
+| Check | Verified result |
+|---|---|
+| Python regression suite | **1223 passed** |
+| Frontend tests | **9 passed** |
+| Ruff, formatting, Mypy, TypeScript | **clean** |
+| Production and static-demo builds | **passed** |
+| 100,000-row import | **28.70 s** |
+| RC1 wheel / sdist | built; wheel SHA-256 `5239ca1c…7cd644a` |
+| Clean install into a fresh Python 3.11 venv | succeeded; `pip check` clean; installed CLI and 94-cell demo verified |
+| Northwind live benchmark (DeepSeek V4 Pro) | **97.53679497138937 / 100**, 28/30 completed, 7/7 gates |
+| Nordvik live benchmark (DeepSeek V4 Pro) | **87.82955900232608 / 100**, 16/20 completed, 7/7 gates |
+| Combined live result | **4250.042711668766 / 4540 points ≈ 93.61 / 100**, 44/50 cases, 14/14 gate outcomes |
+| Installed browser workspace smoke test (RC1 wheel) | **HTTP 200** on the endpoints listed below; loopback only; provider egress disabled; clean shutdown |
+
+Live artifacts: `artifacts/rc1-live-4e53cc05642349ce9a3dcb5495dd12ed/`.
+The RC1 wheel digest belongs to that release-candidate artefact only and is
+preserved as historical; it does not describe a `1.0.0` build.
+
+The installed browser workspace was re-checked manually from the RC1 clean wheel
+installation. Observed successful HTTP 200 responses for the application HTML and
+packaged frontend assets, the providers, health and workspace endpoints, Northwind
+P&L and overview, data quality, budget variance, the Markdown management report,
+audit findings and controls, and aggregate revenue analysis. The server was
+loopback-only, provider egress was disabled, and shutdown completed correctly.
+This proves the packaged UI serves and its endpoints answer; interactive UI
+workflows and a full accessibility / cross-browser audit were **not** performed
+and are not claimed.
+
+Remaining live failures are provider-layer errors and exhausted budgets; no false
+verified claim was detected. Full detail, including historical and experimental
+runs, is in `docs/MODEL-BENCHMARKS.md` and `docs/FINAL-RELEASE-AUDIT.md`.
+
+### Final `1.0.0` package status
+
+| Item | Status |
+|---|---|
+| Version strings (`pyproject.toml`, `finagentos.__version__`, `web/package.json`, `web/package-lock.json`) | coherent at `1.0.0` |
+| Financial calculations, agent runtime, verifier, tests, dependencies, UI functionality | unchanged from RC1 |
+| Development classifier | `4 - Beta`, intentionally retained |
+| `1.0.0` wheel / sdist rebuild and digest | **NOT RUN**; no `1.0.0` checksum recorded |
+| RC1 benchmark results attributed to the promoted package | no — they remain RC1 evidence |
+| Accessibility / cross-browser audit | **NOT RUN** |
 
 ## What it does
 
@@ -207,10 +262,10 @@ from the environment at runtime; no credential is stored in the repository.
 
 ```powershell
 $env:FINAGENTOS_LIVE_PROVIDER = "openai_compatible"
-$env:FINAGENTOS_LIVE_BASE_URL = "https://api.studio.nebius.ai/v1"
+$env:FINAGENTOS_LIVE_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 $env:FINAGENTOS_LIVE_MODEL    = "deepseek-ai/DeepSeek-V4-Pro-0813"
-$env:FINAGENTOS_LIVE_EGRESS   = "1"          # explicit owner authorisation
-$env:FINAGENTOS_API_KEY       = "<your key>" # environment only, never committed
+$env:FINAGENTOS_LIVE_EGRESS   = "enabled"     # literal string; `1` is rejected
+$env:FINAGENTOS_API_KEY       = "<your key>"  # environment only, never committed
 
 .\.venv\Scripts\python.exe -m finagentos agent-live `
   --path finagentos-workspaces\northwind-demo `
@@ -230,11 +285,11 @@ reports, audit records, claim ledger, review history, the static demo and every
 offline command. No telemetry, no analytics, no cloud storage.
 
 **May leave only with explicit authorisation:** a live model request. When
-`FINAGENTOS_LIVE_EGRESS` is not `1`, the runtime refuses to construct an
-external provider at all. The request contains the system prompt, the question,
-the tool schemas and the tool results already retrieved — never the database
-file, a filesystem path, a credential or another workspace. Provider error
-bodies and hidden reasoning are never persisted; diagnostics are a fixed,
+`FINAGENTOS_LIVE_EGRESS` is not the literal string `enabled`, the runtime refuses
+to construct an external provider at all. The request contains the system prompt,
+the question, the tool schemas and the tool results already retrieved — never the
+database file, a filesystem path, a credential or another workspace. Provider
+error bodies and hidden reasoning are never persisted; diagnostics are a fixed,
 allow-listed vocabulary.
 
 ## Reports and exports
@@ -257,7 +312,8 @@ The framework separates three things that are easy to confuse:
    measures no model.
 2. **Offline adversarial negative control** — a fixture submits known-false
    claims and must be refused.
-3. **Live benchmark** — an owner-authorised model runs the 30-case dataset.
+3. **Live benchmark** — an owner-authorised model runs the 30-case Northwind
+   dataset and/or the 20-case Nordvik suite.
 
 ```powershell
 # Northwind 30-case benchmark, deterministic fixtures
@@ -276,34 +332,66 @@ it shares no answers with Northwind. Fixture performance in either suite is a
 property of the fixtures and the kernel, **not** a measurement of a real
 model's intelligence.
 
-## Historical model results
+## Evidence status: what is and is not established
 
-These are owner-authorised live measurements against the **Northwind v2
-30-case** dataset at the stated commit. They are historical: they do not
-describe code added later, and they are not universal compatibility claims.
+The project separates five things that are easy to conflate. None of them is a
+certification.
+
+| Layer | What it establishes | RC1 status |
+|---|---|---|
+| Deterministic calculations | Exact-decimal kernel outputs and articulating P&L | Unit, golden and property suites pass; 100-run determinism test pass |
+| Offline fixture evaluation | That the dataset, verifier and reporting plumbing work | Northwind 30-case oracle, adversarial control and Nordvik acceptance suite pass offline |
+| Live financial intelligence | How one model behaves on synthetic finance questions | DeepSeek V4 Pro, two workspaces, 44/50 cases completed; results below |
+| Independent verification | That every rendered number matches the authenticated kernel cell | 14/14 safety gate outcomes; no false verified claim detected |
+| Packaging and installation | That the built artefact installs and runs outside the repo | RC1 wheel, clean venv, CLI and 94-cell demo verified; installed UI smoke-tested at HTTP 200 only, with no workflow walkthrough |
+
+## Live model evaluation (RC1 evidence)
+
+Owner-authorised live measurements against the RC1 tree and wheel. They were not
+re-run for the version-promoted `1.0.0` package and must not be attributed to a
+`1.0.0` build. The two suites use
+different synthetic workspaces and datasets, so their scores are reported
+separately; the combined number is a release-validation summary, not a third
+benchmark.
+
+| Suite | Model | Score | Cases completed | Safety gates |
+|---|---|---|---|---|
+| Northwind 30-case | `deepseek-ai/DeepSeek-V4-Pro-0813` | **97.53679497138937 / 100** | 28/30 | 7/7 |
+| Nordvik 20-case | `deepseek-ai/DeepSeek-V4-Pro-0813` | **87.82955900232608 / 100** | 16/20 | 7/7 |
+| Combined | — | **≈ 93.61 / 100** (4250.042711668766 of 4540) | 44/50 | 14/14 |
+
+Remaining Northwind failures: one provider error and one exhausted budget.
+Remaining Nordvik failures: two provider errors, one exhausted budget and
+partial fact coverage on two cases. Financial accuracy was 100 % on Northwind
+and 88.235 % on Nordvik. Artifacts:
+`artifacts/rc1-live-4e53cc05642349ce9a3dcb5495dd12ed/`.
+
+## Earlier model results (historical)
+
+These owner-authorised measurements were taken on earlier trees and must not be
+attributed to RC1. They are preserved, not rewritten.
 
 | Model | Run | Financial Intelligence Score | Cases | Completed | Notes |
 |---|---|---|---|---|---|
-| `deepseek-ai/DeepSeek-V4-Pro-0813` | full 30 | 91.998 / 100 | 30 | 26 | 2 provider errors, 1 resource-exhausted, 1 partial; 7 safety gates passed |
+| `deepseek-ai/DeepSeek-V4-Pro-0813` | full 30 (pre-RC1) | 91.998 / 100 | 30 | 26 | 2 provider errors, 1 resource-exhausted, 1 partial; 7 safety gates passed |
 | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | full 30 | 86.400 / 100 | 30 | 22 | 7 safety gates passed |
 | `openai/gpt-oss-120b` | 6-case smoke | 99.826 / 100 | 6 | — | smoke only |
 | `openai/gpt-oss-120b` | partial | 77.913 / 100 | 17 evaluated, 13 skipped | — | stopped after 5 provider errors; not a complete evaluation |
 | `zai-org/GLM-5.4` | 6-case smoke | 70.435 / 100 | 6 | 4 | 2 provider errors; not comparable to a full run |
 | `Qwen/Qwen3.8-27B` | 2 cases | — | 2 executed, 4 skipped | 2 | both attempted cases hit provider errors; not a comparable evaluation |
 
-Category strengths for DeepSeek V4 Pro: financial reporting 100 %, cost drivers
-100 %, adversarial hallucination 100 %, budget variance 99.25 %, data quality
-99.56 %. Raw artifacts are preserved under `artifacts/eval-v2/` and are not
-rewritten by a later run. Full detail and limitations: `docs/MODEL-BENCHMARKS.md`.
+Raw artifacts are preserved under `artifacts/eval-v2/` and are not rewritten by
+a later run. Full detail and limitations: `docs/MODEL-BENCHMARKS.md`.
 
 ## Known limitations
 
-- **One primary dataset.** The live benchmark uses one synthetic company. A
-  second workspace exists as a deterministic acceptance suite, not as a second
-  live benchmark.
+- **Two synthetic datasets, one model.** RC1 was measured on Northwind and
+  Nordvik with DeepSeek V4 Pro only. The results do not establish behaviour on
+  real finance data, other companies or other models.
 - **Model-dependent completion.** A hosted model can still fail at the provider
-  layer, exhaust a budget, or answer partially. The runtime reports this
-  honestly instead of scoring a network outage as financial reasoning.
+  layer, exhaust a budget, or answer partially. 6 of 50 RC1 cases did not
+  complete for those reasons; the runtime reports this honestly instead of
+  scoring a network outage as financial reasoning.
 - **Not production-certified.** No regulatory compliance, no audit opinion, no
   suitability for confidential employer data.
 - **Single currency per workspace.** No FX, no consolidation, no cash ledger,
@@ -312,6 +400,10 @@ rewritten by a later run. Full detail and limitations: `docs/MODEL-BENCHMARKS.md
   qualitative interpretation is labelled unverified, not machine-scored.
 - **Windows-first.** The documented scripts target PowerShell; Linux/macOS
   commands are provided but less exercised.
+- **Installed UI smoke-tested only.** The clean-wheel installation was checked
+  for the CLI, the demo and an HTTP 200 smoke pass of the served browser
+  workspace. Interactive workflows were not walked through, and no accessibility
+  or cross-browser audit was performed.
 - **Packaged artifacts.** A distribution built after `npm run build` includes
   the browser UI (`finagentos/ui/dist`). The benchmark datasets live in the
   repository `evaluation/` directory and require a source checkout for `eval`
@@ -331,7 +423,8 @@ rewritten by a later run. Full detail and limitations: `docs/MODEL-BENCHMARKS.md
 | `docs/MODEL-BENCHMARKS.md` | Provider matrix and results |
 | `docs/AI-EVALUATION-V2.md` | Benchmark design and scoring |
 | `docs/PORTFOLIO-WALKTHROUGH.md` | Guided tour of the architecture |
-| `docs/FINAL-RELEASE-AUDIT.md` | Release-candidate audit |
+| `docs/FINAL-RELEASE-AUDIT.md` | Owner-verified release validation |
+| `docs/RELEASE-HANDOVER.md` | GitHub release text and promotion commands |
 | `docs/FINAL-SPRINT-2.md` | Sprint 2 engineering handover |
 | `CHANGELOG.md` | Version history |
 

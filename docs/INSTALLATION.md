@@ -1,8 +1,16 @@
 # Installation and startup
 
-Status of this document: **Sprint 2 release candidate, `1.0.0-rc.1`.** Where a
-step could not be executed in the offline engineering session it is marked
-**NOT RUN** with the exact owner command.
+Status of this document: **version `1.0.0`, promoted from the owner-validated
+release candidate `1.0.0-rc.1` by a version-and-documentation change only.** The
+wheel build and the clean installation below were executed by the owner against
+the RC1 tree and wheel; their results are recorded here and labelled RC1. A step
+whose result was not supplied is marked **NOT VERIFIED**; it is not reported as
+passed.
+
+Version coherence, checked in this tree: `pyproject.toml`,
+`finagentos.__version__`, `web/package.json` and `web/package-lock.json` all
+report `1.0.0`, no `1.0.0rc1` marker remains in package metadata, and
+`finagentos version` prints `FinAgentOS 1.0.0`.
 
 ## Interpreter and platform
 
@@ -78,43 +86,92 @@ Demo workspaces are created relative to the current directory or the explicit
 
 ## Building distributions
 
-The build backend is `setuptools.build_meta` with `setuptools>=77` and `wheel`.
-The engineering environment did **not** contain `build` or `wheel`, and network
-installation is prohibited, so only the source distribution was built here:
-
-```powershell
-# Executed in this session:
-.\.venv\Scripts\python.exe -c "from setuptools.build_meta import build_sdist; print(build_sdist('dist-pkg'))"
-# -> dist-pkg/finagentos-1.0.0rc1.tar.gz
-```
-
-**Wheel build: NOT RUN.** Owner command (requires network or a populated
-wheel cache):
+Verified by the owner from the release-candidate tree (`1.0.0rc1`), after
+`npm run build` in `web/` so the prebuilt UI is present:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install build wheel
 .\.venv\Scripts\python.exe -m build
 ```
 
-This produces `dist/finagentos-1.0.0rc1-py3-none-any.whl` and the sdist.
+Produced:
+
+- `dist\finagentos-1.0.0rc1-py3-none-any.whl` — SHA-256
+  `5239ca1c3bc5d505cae104f31a4e5096903102f14fbefdd5a8ae5571c7cd644a`
+- `dist\finagentos-1.0.0rc1.tar.gz`
+
+The wheel contains the prebuilt browser UI under `finagentos/ui/dist/**`. The
+digest above belongs to that tested RC1 wheel; any source or UI change produces a
+different digest, so re-record it for a rebuilt artefact.
+
+**This is RC1 evidence, preserved unchanged.** A `1.0.0` build has **not** been
+run: no `finagentos-1.0.0-*.whl` was produced and no `1.0.0` digest is recorded.
+Rebuilding after the version-only promotion changes both the artefact names and
+their digests; record the new values when the owner performs the build, and do not
+present the RC1 digest as a `1.0.0` checksum.
+
+The offline engineering session that preceded this validation could not build a
+wheel because `build`/`wheel` were absent from its environment; it built only
+the source distribution. That limitation is closed by the owner build above.
 
 ## Clean-environment installation
 
-**NOT RUN** (no wheel was built, and a fresh venv cannot install dependencies
-offline).
-
-Owner command:
+Verified by the owner: the tested RC1 wheel was installed into a fresh Python
+3.11 virtual environment outside the repository.
 
 ```powershell
-py -3.11 -m venv .venv-rc
-.\.venv-rc\Scripts\python.exe -m pip install --upgrade pip
-.\.venv-rc\Scripts\python.exe -m pip install "dist\finagentos-1.0.0rc1-py3-none-any.whl[api]"
-.\.venv-rc\Scripts\finagentos.exe version
-.\.venv-rc\Scripts\finagentos.exe demo --workspace C:\temp\rc-demo
+py -3.11 -m venv "$env:TEMP\finagentos-rc-venv"
+"$env:TEMP\finagentos-rc-venv\Scripts\python.exe" -m pip install --upgrade pip
+"$env:TEMP\finagentos-rc-venv\Scripts\python.exe" -m pip install `
+  "C:\path\to\finagentos-1.0.0rc1-py3-none-any.whl[api]"
+"$env:TEMP\finagentos-rc-venv\Scripts\python.exe" -m pip check
+"$env:TEMP\finagentos-rc-venv\Scripts\finagentos.exe" version
+"$env:TEMP\finagentos-rc-venv\Scripts\finagentos.exe" --help
+"$env:TEMP\finagentos-rc-venv\Scripts\finagentos.exe" demo `
+  --workspace "$env:TEMP\finagentos-rc-demo"
+```
+
+Observed by the owner:
+
+- `pip check` reported no broken requirements.
+- Import from the installed site-packages succeeded.
+- The installed CLI printed its version and help.
+- The installed Northwind demo produced 94 cells, recomputed `match`, and wrote
+  the HTML, Markdown and CSV reports.
+
+**Installed browser workspace: smoke-tested, not workflow-verified.** From this
+clean wheel installation the owner manually checked the served workspace on
+loopback with provider egress disabled. Observed successful HTTP 200 responses
+for:
+
+- the application HTML and the packaged frontend assets;
+- the providers, health and workspace endpoints;
+- Northwind P&L and overview;
+- data quality;
+- budget variance;
+- the Markdown management report;
+- audit findings and controls;
+- aggregate revenue analysis.
+
+Shutdown completed correctly. Interactive UI workflows (navigation, forms,
+assistant conversations) were **NOT RUN** and not observed, and no accessibility
+or cross-browser audit was performed. Those remain open and must not be claimed
+as accepted.
+
+Reproduce the smoke check with:
+
+```powershell
+"$env:TEMP\finagentos-rc-venv\Scripts\finagentos.exe" ui `
+  --root "$env:TEMP\finagentos-rc-ui" --port 8010
+# open http://127.0.0.1:8010 and initialize the Northwind demo
 ```
 
 For a strictly offline clean install, `pip install --no-index --find-links
 <cached-wheel-dir> "dist\finagentos-1.0.0rc1-py3-none-any.whl[api]"`.
+
+For a promoted `1.0.0` build, substitute `finagentos-1.0.0-py3-none-any.whl`; the
+commands and checks are otherwise unchanged. Installing and smoke-testing a
+`1.0.0` wheel has **not** been run and is not recorded here.
 
 ## What the package contains
 

@@ -1,5 +1,9 @@
 # B10 Acceptance Matrix — Agentic Financial Runtime
 
+> **Historical milestone record (superseded for the release decision).** RC1
+> evidence, including the owner's full regression, 100,000-row import (28.70 s),
+> packaging and live benchmarks, is in `docs/FINAL-RELEASE-AUDIT.md`.
+
 Scope: FAOS-B10 only. B11 (API) and B12 (frontend) are out of scope and were
 not started. No live AI provider was invoked, no external network request was
 made, no credential was read, nothing was committed or pushed.

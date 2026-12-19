@@ -25,6 +25,11 @@ owner decision and uses a separate CLI path, never the browser API.
 The endpoint is fixed when the adapter is constructed. Neither the model nor
 a browser request can supply or change a URL; redirects are refused.
 
+The RC1 live validation used `openai_compatible` with
+`FINAGENTOS_LIVE_BASE_URL=https://api.tokenfactory.nebius.com/v1`. The built-in
+`nebius` provider id still resolves to the older `api.studio.nebius.ai` host;
+use the explicit base URL for the validated configuration.
+
 ## 2. Model identifier and required capabilities
 
 - `FINAGENTOS_LIVE_MODEL` must name the approved model exactly.

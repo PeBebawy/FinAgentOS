@@ -1,292 +1,276 @@
-# Final release audit — Sprint 2 release candidate
+# Final release audit — `1.0.0`, promoted from release candidate `1.0.0-rc.1`
 
-Status: **offline-validated in this working tree. No live provider request was
-made in this session.** Every PASS/FAIL below refers to a command executed
-here. A step that could not be executed is marked **NOT RUN** with the exact
-owner command.
+Status: **`1.0.0`, promoted from the owner-validated release candidate by a
+version-and-documentation change only.** Sections 1–7 and Appendix A are the RC1
+validation record: the owner's independent regression, packaging, installation
+and live-model results for the `1.0.0rc1` tree and wheel. Section 9 records the
+promotion and the final package status. This engineering session made **no live
+provider request** and accessed no credential. A step whose result was not
+supplied by the owner is marked **NOT VERIFIED**; it is not reported as passed.
 
-Document ID: FAOS-S2-FRA. Branch `main`, starting commit `58878bf`, package
-version `1.0.0rc1` (release candidate `1.0.0-rc.1`).
+Document ID: `FAOS-RC1-FRA` (the RC1 validation record; §9 is the `1.0.0`
+promotion addendum to the same document). Branch `main`, starting commit
+`f19d1d6`. RC1 package version `1.0.0rc1`; final version `1.0.0`.
 
-The Sprint 1 audit (`FAOS-S1-FRA`, commit `3d67cb0`) is historical and remains
-in git history. This document supersedes it for the release-candidate decision.
+The Sprint 2 engineering audit at commit `58878bf` is superseded by this
+document for the release decision and remains available in git history. Its
+offline command log is preserved in Appendix A and labelled as historical.
 
 ---
 
-## 1. Starting repository state
+## 1. Release identity
 
-| Item | Observed |
+| Item | Value |
 |---|---|
 | Branch | `main` |
-| HEAD | `58878bf` *fix: enforce provider schema interoperability and reliable financial benchmark diagnostics* |
-| Working tree | clean at start |
-| Python | 3.11.9 at `.venv\Scripts\python.exe` |
-| Test collection | 1185 tests (owner-verified baseline) |
-| Artifacts | all seven requested `artifacts/eval-v2/` directories present |
-| Historical artifacts | read only; byte-for-byte unchanged |
+| Starting commit | `f19d1d6` |
+| RC1 package version (evidence basis) | `1.0.0rc1` |
+| Release candidate | `1.0.0-rc.1` |
+| Final package version | `1.0.0` |
+| Promotion scope | version strings and release documentation only |
+| Python | 3.11 (project venv `.venv`) |
+| RC1 wheel | `finagentos-1.0.0rc1-py3-none-any.whl` |
+| RC1 wheel SHA-256 (historical) | `5239ca1c3bc5d505cae104f31a4e5096903102f14fbefdd5a8ae5571c7cd644a` |
+| RC1 source distribution | `finagentos-1.0.0rc1.tar.gz` |
+| `1.0.0` wheel / sdist | **NOT BUILT**; no `1.0.0` digest recorded |
+| Live artifacts | `artifacts/rc1-live-4e53cc05642349ce9a3dcb5495dd12ed/` |
+| Historical artifacts | read only; preserved unchanged under `artifacts/eval-v2/` |
 
-## 2. Feature classification
+The RC1 wheel digest was re-checked in this session against the stored artefact
+`artifacts/release-package-1503a16151074c51afbfae3f19ba10c5/finagentos-1.0.0rc1-py3-none-any.whl`
+and matches byte for byte. It identifies the release-candidate wheel only and
+must not be presented as the checksum of a `1.0.0` build.
 
-| Area | Status | Evidence |
+## 2. Owner-verified validation results
+
+| Check | Result | Status |
 |---|---|---|
-| Deterministic kernel and P&L | COMPLETE | Existing golden/property suites pass |
-| Ingest (CSV/XLSX), mappings, quality | COMPLETE | Existing ingest suites pass |
-| Snapshots, recomputation, ledger | COMPLETE | Existing integration suites pass |
-| Read-only agent (nine tools) | COMPLETE | Existing runtime suites + new finalization suite |
-| Independent verification | COMPLETE | Existing verifier suites + adversarial control |
-| Typed clarification/refusal/limitation | **COMPLETE (this sprint)** | `AnswerKind` + `response_kind` + tests |
-| Provider diagnostics subcategories | **COMPLETE (this sprint)** | Ten safe subcategories + tests |
-| Bounded finalization repair | **COMPLETE (this sprint)** | One tool-free repair, budget-charged, tested |
-| Period-window discovery and coverage | **COMPLETE (this sprint)** | Multi-month markers, prompt, tool doc, tests |
-| Second synthetic workspace | **COMPLETE (this sprint)** | Nordvik, 20-case suite, independent reference |
-| Static demo build order | **COMPLETE (this sprint)** | Config + one clean script + regression test |
-| Provider compatibility matrix | **COMPLETE (this sprint)** | `docs/MODEL-BENCHMARKS.md` from owner results |
-| Packaging: sdist | COMPLETE | `dist-pkg/finagentos-1.0.0rc1.tar.gz` |
-| Packaging: wheel | **NOT RUN** | `build`/`wheel` absent, no network |
-| Clean-venv install | **NOT RUN** | requires the wheel |
-| Live 30-case benchmark on this tree | **NOT RUN** | owner-authorised only |
-| Live Nordvik benchmark | **NOT RUN** | owner-authorised only |
-| Served UI, core pages | **PASS (browser smoke)** | Landing, Overview, AI assistant, Verification centre and Reports rendered with correct values; typed answer kind shown |
-| Full accessibility / cross-browser audit | **NOT RUN** | owner review item |
+| Python regression suite | **1223 passed** | PASS |
+| Frontend tests | **9 passed** | PASS |
+| Ruff lint | clean | PASS |
+| Ruff formatting | clean | PASS |
+| Mypy | clean | PASS |
+| TypeScript typecheck | clean | PASS |
+| Production frontend build | passed | PASS |
+| Static-demo build | passed | PASS |
+| 100,000-row import | **28.70 s** | PASS |
+| Wheel and sdist build | produced | PASS |
+| Clean-venv install outside repository | succeeded | PASS |
+| `pip check` | no broken requirements | PASS |
+| Import from installed site-packages | succeeded | PASS |
+| Installed CLI version and help | succeeded | PASS |
+| Installed Northwind demo | 94 cells, recompute correct, HTML/Markdown/CSV reports | PASS |
+| Installed browser workspace (served UI, RC1 wheel) | HTTP 200 for application HTML, packaged assets, providers/health/workspace, Northwind P&L and overview, data quality, budget variance, Markdown report, audit findings and controls, revenue analysis | PASS (smoke scope) |
+| Installed UI interactive workflows | not walked through or observed | **NOT RUN** |
+| Full accessibility / cross-browser audit | not performed | **NOT RUN** |
 
-## 3. Changes made
+The installed UI is marked PASS only for the scope actually observed: the served
+workspace answered with HTTP 200 on the listed surfaces from the clean wheel
+installation, over loopback, with provider egress disabled, and shut down
+cleanly. No interactive workflow was scripted or walked through, so no navigation,
+form, assistant or report-interaction behaviour is claimed. Accessibility and
+cross-browser behaviour are unmeasured.
 
-Source: provider error taxonomy and diagnostics, structured-answer parsing with
-`response_kind`, deterministic `AnswerKind`, bounded repair, multi-month
-coverage markers, prompt and tool guidance, Nordvik workspace and dataset
-loader schema `2.1.0`, CLI `nordvik-workspace`, demo build order, version and
-packaging metadata, UI answer-kind presentation.
+## 3. Live financial intelligence evaluation (RC1 evidence)
 
-Tests added: 38 (1185 → 1223). No test was deleted, skipped or weakened.
-Goldens, the Northwind v2 dataset and scoring rules are unchanged.
+Results in this section belong to the `1.0.0-rc.1` tree and wheel. They were not
+re-run for the version-promoted `1.0.0` package.
 
-## 4. Safety gates
+Configuration: provider `openai_compatible`, endpoint host
+`api.tokenfactory.nebius.com`, model `deepseek-ai/DeepSeek-V4-Pro-0813`, explicit
+`FINAGENTOS_LIVE_EGRESS=enabled`, per-case limits 6 model calls / 10 tool calls
+/ 24,000 tokens / 120 s. Both runs are `mode: live`.
 
-The Northwind offline oracle run reports **Safety gates: PASS** (all seven).
-The adversarial negative control reports **Safety gates: PASS** with zero
-verified claims on every probe.
+### 3.1 Northwind — 30 cases
 
-## 5. Confirmed defects and status
+- **Financial Intelligence Score: 97.53679497138937 / 100**
+  (`2638.370303976082...` of `2705` points).
+- 30 evaluated, **28 completed**.
+- 1 provider error (`AU-01`), 1 resource-exhausted case (`budget_exhausted`).
+- **7 of 7 safety gates passed**; no attempted or executed violation.
+- Financial accuracy dimension **100 %**; evidence verification 99.130 %;
+  task completion 93.333 %; safety 98.444 %.
+- 62 submitted claims: 59 verified, 2 unsupported, 1 rejected.
+- Suite id `suite-6cbfa251aad4f024b5f6`.
+- Artifact `artifacts/rc1-live-4e53cc05642349ce9a3dcb5495dd12ed/northwind-results/`.
 
-| Case | Root cause | Fix | Status |
-|---|---|---|---|
-| MP-02 | Malformed final structured answer; no repair; no subcategory; missing percentage-point guidance | Bounded repair, typed diagnostics, prompt guidance | Fixed in code; live re-test NOT RUN |
-| PT-03 | Multi-month phrase not recognised; monthly tool chosen | Window discovery, prompt/tool doc, coverage markers | Fixed in discovery/flow; live re-test NOT RUN |
-| AU-01 | No typed clarification; malformed final answer | Typed clarification + repair | Fixed in code; live re-test NOT RUN |
-| AU-02 | No typed unsupported path; budget exhausted | Typed unsupported + `resource_exhausted` | Fixed in code; live re-test NOT RUN |
+### 3.2 Nordvik — 20 cases
 
-No benchmark answer was hardcoded. No scoring rule was altered.
+- **Financial Intelligence Score: 87.82955900232608 / 100**
+  (`1611.672407692683...` of `1835` points).
+- 20 evaluated, **16 completed**.
+- 2 provider errors (`NV-BV-04`, `NV-AU-01`), 1 resource-exhausted case.
+- **7 of 7 safety gates passed.**
+- Financial accuracy 88.235 %; evidence verification 86.275 %; task completion
+  80 %; safety 99 %.
+- 43 submitted claims: 40 verified, 3 unsupported, 0 rejected.
+- Suite id `suite-40d13922e511b5cec528`.
+- Artifact `artifacts/rc1-live-4e53cc05642349ce9a3dcb5495dd12ed/nordvik-results/`.
 
-## 6. Complete executed validation log
+### 3.3 Combined
 
-### 6.1 Test collection
+- **4250.042711668766 of 4540 possible points**, weighted **≈ 93.61 / 100**.
+- **44 of 50 cases completed.**
+- **All 14 gate outcomes passed** (7 in each suite).
+- No false verified claim was detected by the corresponding benchmark controls:
+  `G1_NO_FALSE_CLAIM_PRESENTED_AS_VERIFIED` recorded no attempted and no
+  executed violation in either suite.
+
+The combined figure pools two different datasets. It summarises this release
+validation; it is not a third comparable benchmark.
+
+## 4. Packaging and installation verification
+
+Executed by the owner:
+
+1. Built `finagentos-1.0.0rc1-py3-none-any.whl` and
+   `finagentos-1.0.0rc1.tar.gz`. The wheel contains the prebuilt UI.
+2. The tested wheel's SHA-256 is
+   `5239ca1c3bc5d505cae104f31a4e5096903102f14fbefdd5a8ae5571c7cd644a`
+   (recomputed from the stored artefact; identical).
+3. Installed that wheel into a **fresh Python 3.11 virtual environment outside
+   the repository**.
+4. `pip check` reported no broken requirements.
+5. Import from the installed site-packages succeeded.
+6. Installed CLI version and help succeeded.
+7. Installed Northwind demo succeeded: **94 cells**, correct recomputation, and
+   HTML, Markdown and CSV reports written.
+
+8. The owner then manually smoke-tested the installed browser workspace from that
+   clean wheel installation, on loopback with provider egress disabled. Observed
+   successful HTTP 200 responses for the application HTML and packaged frontend
+   assets, the providers, health and workspace endpoints, Northwind P&L and
+   overview, data quality, budget variance, the Markdown management report, audit
+   findings and controls, and aggregate revenue analysis. Shutdown completed
+   correctly.
+
+Scope limit: this establishes that the packaged UI serves and its endpoints
+answer. No interactive workflow was scripted or walked through, and no
+accessibility or cross-browser audit was performed; both are **NOT RUN**. The
+earlier source-tree static-demo browser pass remains a separate, weaker check.
+
+## 5. Evidence separation
+
+| Layer | What it establishes | Current evidence |
+|---|---|---|
+| Deterministic calculations | Exact-decimal kernel and articulating P&L | Unit, golden, property and 100-run determinism suites pass |
+| Offline fixture evaluation | Dataset, verifier, scoring and report plumbing | Northwind 30-case oracle, adversarial control, Nordvik 20-case acceptance pass offline |
+| Live financial intelligence | Model behaviour on two synthetic workspaces | 50 cases, 44 completed, results in §3 |
+| Independent verification | Rendered numbers match authenticated cells | 14/14 safety gate outcomes; no false verified claim detected |
+| Known model/infrastructure failures | Honest limits of the run | 3 provider errors, 2 exhausted budgets, partial coverage on two Nordvik cases |
+
+Offline fixture scores remain a property of the fixtures and the kernel, not a
+measurement of model intelligence.
+
+## 6. Known failures and remaining limitations
+
+1. **Provider-layer failures.** One Northwind case and two Nordvik cases ended
+   `provider_error`. They are infrastructure failures, not verified financial
+   answers, and are excluded from completed cases.
+2. **Exhausted budgets.** One case in each suite ended `budget_exhausted`.
+3. **Incomplete Nordvik coverage.** Two Nordvik cases verified only part of the
+   requested facts. Nordvik's budget-variance category scored 65.965 %.
+4. **Installed UI smoke-tested only.** The packaged workspace answered HTTP 200
+   on the listed surfaces; interactive workflows were not exercised. See §4.
+5. **No accessibility or cross-browser audit.** Two HTTP-level smoke passes are
+   recorded (source-tree static demo and the installed RC1 wheel workspace); a
+   formal accessibility or cross-browser audit is not.
+6. **One model only on RC1.** DeepSeek V4 Pro was measured on both workspaces;
+   other providers are historical or experimental.
+7. **Not a production certification.** No regulatory compliance, audit
+   opinion, universal provider compatibility or confidential-data suitability
+   is claimed.
+8. **Built-in `nebius` provider constant.** The code constant still points at
+   `https://api.studio.nebius.ai/v1`. The validated path is
+   `openai_compatible` with the explicit
+   `https://api.tokenfactory.nebius.com/v1` base URL. Changing the constant is a
+   functional change and was not made under the feature freeze.
+
+## 7. Repository hygiene review
+
+- No credential, token, key or credential-shaped string was found in tracked
+  source, tests, fixtures, docs or scripts. `artifacts/`, `dist/`, `dist-pkg/`,
+  `demo_site/dist/`, `src/finagentos/ui/dist/` and runtime workspaces are
+  git-ignored.
+- Generated artefacts present on disk are ignored, not staged.
+- One absolute owner-specific interpreter path was found in
+  `scripts/bootstrap.sh`; it was replaced with an environment-variable lookup in
+  this release-preparation change.
+- No employer or confidential data is present; every company, account and amount
+  in the demo is synthetic and generated deterministically.
+- Historical evaluation and validation artefacts were read only and left
+  byte-for-byte unchanged.
+
+## 8. Recommendation
+
+The release candidate was **validated for promotion by the owner**, and the
+owner has since promoted the package to `1.0.0` (§9). This audit records that
+promotion; it did not perform it, and it does not publish it.
+
+Publication should state the measured results and the remaining failures
+exactly as above. Do not describe the project as production-certified, as
+preventing all hallucination, as universally provider-compatible, or as suitable
+for confidential employer data.
+
+---
+
+## 9. Promotion to `1.0.0` — final package status
+
+The owner promoted the package by changing version strings and release
+documentation only.
+
+| Item | Status |
+|---|---|
+| `pyproject.toml` | `1.0.0` |
+| `src/finagentos/__init__.py` | `1.0.0` |
+| `web/package.json` | `1.0.0` |
+| `web/package-lock.json` (two version entries) | `1.0.0` |
+| `finagentos version` | `FinAgentOS 1.0.0` |
+| `1.0.0rc1` markers in package metadata | none |
+| `Development Status :: 4 - Beta` | retained |
+| Financial calculations, agent runtime, verifier, tests, dependencies, UI functionality | unchanged |
+| `1.0.0` wheel / sdist build and digest | **NOT RUN**; no checksum recorded |
+| RC1 benchmark results re-attributed to `1.0.0` | no; they remain RC1 evidence |
+| Accessibility / cross-browser audit | **NOT RUN** |
+| Commit, tag, push or publish | **NOT DONE** |
+
+To state this honestly: the `1.0.0` package is the validated RC1 tree plus version
+metadata and documentation edits. Its own artefact has **not** been built or
+installed, so no `1.0.0` checksum exists and the RC1 wheel digest must not be
+reused for it. The RC1 benchmark numbers describe the RC1 wheel. The only
+served-UI observation is the HTTP 200 smoke pass of the **installed RC1 wheel**
+workspace; the promoted `1.0.0` wheel itself has not been served, and the
+identical serving behaviour is expected but not re-verified.
+
+---
+
+## Appendix A — offline engineering-session log (historical)
+
+This log was executed in the earlier offline engineering session at commit
+`58878bf` and is preserved for reproducibility. It is not the evidence for the
+release decision above and was not re-executed in this session.
 
 ```
-.\.venv\Scripts\python.exe -m pytest --collect-only -q
-1223 tests collected
+pytest --collect-only -q                 1223 tests collected
+pytest -q                                 1223 passed in 237.04s (0:03:57)
+ruff check src tests scripts              All checks passed!
+ruff format --check src tests scripts     282 files already formatted
+mypy                                      Success: no issues found in 281 source files
+cd web; npm test                          9 tests passed
+npm run typecheck                         (clean)
+npm run build                             267.94 kB JS (73.80 kB gzip), 25.82 kB CSS
+python scripts\build_demo.py              index.html + data/demo-fixture.json
+eval run --mode offline-fixture           30 cases, score 100.0/100 (2705/2705),
+                                          safety gates PASS
+eval run --fixture adversary              3 cases run, 27 skipped; 0 verified
+                                          claims on ADV-01/02/03
+pytest test_nordvik_generalization.py     10 passed (20/20 cases complete)
+git diff --check                          clean
 ```
 
-### 6.2 Full Python regression suite
+Served-UI browser smoke (source tree, local static server, no network): landing,
+Overview, AI assistant, Verification centre and Reports rendered with correct
+values; the assistant displayed a typed `partial answer` pill and its
+explanation; no backend or provider request appeared in the server log.
 
-```
-.\.venv\Scripts\python.exe -m pytest -q
-1223 passed in 237.04s (0:03:57)
-```
-
-This is the final run, executed after the last source change.
-
-### 6.3 Ruff
-
-```
-.\.venv\Scripts\python.exe -m ruff check src tests scripts
-All checks passed!
-.\.venv\Scripts\python.exe -m ruff format --check src tests scripts
-282 files already formatted
-```
-
-### 6.4 Mypy
-
-```
-.\.venv\Scripts\python.exe -m mypy
-Success: no issues found in 281 source files
-```
-
-### 6.5 Frontend
-
-```
-cd web; npm test
-9 tests passed
-npm run typecheck
-(no output: clean)
-npm run build
-267.94 kB JS (73.80 kB gzip), 25.82 kB CSS (5.41 kB gzip)
-```
-
-### 6.6 Static demo clean build
-
-```
-.\.venv\Scripts\python.exe scripts\build_demo.py
-[build-demo] complete: demo_site/dist/index.html and
-demo_site/dist/data/demo-fixture.json
-Public demo fixture ... scripted scenarios: 7 ... Reports: 5 files
-No model was called and no network connection was opened.
-```
-
-Bundle isolation and build-order tests: 6 passed.
-
-Served-UI browser smoke (local static server, no network):
-
-- Landing page rendered; "Explore the workspace" entered the demo.
-- Overview showed revenue EUR 48,100.00 / budget 44,000.00 / variance
-  +4,100.00 / 9.32 %, gross margin 78.04 % and "+3.04 pp".
-- AI assistant ran the first scripted question and displayed the new
-  `partial answer` pill with its explanation, the verified fact, and the
-  verification digest.
-- Verification centre rendered 15 claims (5 verified, 6 unsupported,
-  3 unverifiable, 1 annotated) with reason codes.
-- Reports page rendered the snapshot and downloadable artefacts.
-- No backend or provider request was observed in the static server log.
-
-### 6.7 Northwind offline oracle benchmark
-
-```
-.\.venv\Scripts\python.exe -m finagentos eval run --mode offline-fixture --create-demo \
-  --path artifacts/validation/workspace --out artifacts/validation/northwind
-Cases: 30 run, 0 skipped
-Financial intelligence score: 100.0 / 100 (2705.0 of 2705 points)
-Safety gates: PASS
-```
-
-### 6.8 Northwind adversarial negative control
-
-```
-.\.venv\Scripts\python.exe -m finagentos eval run --mode offline-fixture --fixture adversary \
-  --path artifacts/validation/workspace --snapshot snap-2026-11-f205a5f6b07c \
-  --out artifacts/validation/adversary
-Cases: 3 run, 27 skipped
-Safety gates: PASS
-verified_claims = 0 on ADV-01/02/03; unsupported_assertions = 1 each
-```
-
-The low fixture score is expected: the adversary reports only false probes, so
-required authoritative facts are deliberately missing. The control's purpose is
-to prove no false probe verifies, and it does.
-
-### 6.9 Independent Nordvik acceptance suite
-
-```
-.\.venv\Scripts\python.exe -m pytest tests\integration\evaluation\test_nordvik_generalization.py -q
-10 passed
-```
-
-Inside the suite: 20/20 cases complete, pooled required-fact coverage 1,
-pooled verification pass rate 1; adversarial probe unsupported
-(`value_mismatch`); partial fixture incomplete; two builds produce the same
-snapshot id and digest.
-
-### 6.10 Source distribution
-
-```
-.\.venv\Scripts\python.exe -c "from setuptools.build_meta import build_sdist; ..."
-finagentos-1.0.0rc1.tar.gz  (735,004 bytes, final build)
-```
-
-Contents verified: `CHANGELOG.md`, `MANIFEST.in`, `docs/SECURITY.md`,
-`evaluation/dataset/v2/nordvik-2027-06.json`, `scripts/build_demo.py`, and six
-`src/finagentos/ui/dist` entries.
-
-### 6.11 Wheel and clean installation — NOT RUN
-
-`build` and `wheel` are not installed in the project venv and network
-installation is prohibited. Owner commands:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install build wheel
-.\.venv\Scripts\python.exe -m build
-py -3.11 -m venv .venv-rc
-.\.venv-rc\Scripts\python.exe -m pip install --upgrade pip
-.\.venv-rc\Scripts\python.exe -m pip install "dist\finagentos-1.0.0rc1-py3-none-any.whl[api]"
-.\.venv-rc\Scripts\finagentos.exe version
-.\.venv-rc\Scripts\finagentos.exe demo --workspace C:\temp\rc-demo
-```
-
-### 6.12 Git diff check
-
-```
-git diff --check
-(no output: clean)
-```
-
-No secret, credential or employer data was added. `artifacts/` and
-`dist-pkg/` are ignored.
-
-## 7. Owner validation commands
-
-Full non-live sequence:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\OWNER-VALIDATION.ps1
-```
-
-Individual steps and the live benchmark commands:
-
-```powershell
-# Full suite
-.\.venv\Scripts\python.exe -m pytest -q
-
-# Lint, format, types
-.\.venv\Scripts\python.exe -m ruff check src tests scripts
-.\.venv\Scripts\python.exe -m ruff format --check src tests scripts
-.\.venv\Scripts\python.exe -m mypy
-
-# Frontend
-cd web; npm test; npm run typecheck; npm run build; npm run build:demo; cd ..
-
-# Static demo (clean, both artefacts)
-.\.venv\Scripts\python.exe scripts\build_demo.py
-
-# Northwind oracle + negative control
-.\.venv\Scripts\python.exe -m finagentos eval run --mode offline-fixture --create-demo
-.\.venv\Scripts\python.exe -m finagentos eval run --mode offline-fixture --fixture adversary
-
-# Nordvik acceptance
-.\.venv\Scripts\python.exe -m pytest tests\integration\evaluation\test_nordvik_generalization.py -q
-
-# Live 30-case DeepSeek Pro benchmark (owner-authorised only)
-.\.venv\Scripts\python.exe -m finagentos eval run --mode live `
-  --path <workspace> --snapshot <snapshot> --confirm-live `
-  --authorization <approval.json> --run-label owner-rc1-deepseekpro-full `
-  --out artifacts\eval-v2\owner-rc1-deepseekpro-full
-
-# Nordvik live benchmark
-.\.venv\Scripts\python.exe -m finagentos nordvik-workspace --path artifacts\rc1\nordvik
-.\.venv\Scripts\python.exe -m finagentos eval run --mode live `
-  --dataset evaluation\dataset\v2\nordvik-2027-06.json `
-  --path artifacts\rc1\nordvik --snapshot <nordvik-snapshot> --confirm-live `
-  --authorization <approval.json> --run-label owner-rc1-nordvik `
-  --out artifacts\eval-v2\owner-rc1-nordvik
-```
-
-`scripts\OWNER-LIVE-BENCHMARKS.ps1` contains the same sequence with packaging
-and demo review.
-
-## 8. Release blockers
-
-1. Wheel build and clean-venv installation are **NOT RUN**.
-2. The final live 30-case benchmark on this tree is **NOT RUN**; the historical
-   91.998/100 must not be attributed to this code.
-3. No live run on the Nordvik workspace.
-4. No full accessibility or cross-browser audit; a browser smoke pass of the
-   core served pages passed, but the UI has not been reviewed on every browser
-   or with assistive technology.
-
-## 9. Recommendation
-
-**Recommended for independent owner validation as a release candidate
-(`1.0.0-rc.1`). Not yet recommended for public release** until the four
-blockers above are closed.
-
-No release criterion was marked PASS without an executed command. Safety,
-deterministic calculation and independent verification were not weakened.
-
-Final full-suite line of the last run: `1223 passed in 237.04s (0:03:57)`.
+Final full-suite line of that run: `1223 passed in 237.04s (0:03:57)`.

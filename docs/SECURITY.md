@@ -91,8 +91,8 @@ an exact value comparison.
 - A provider that requires egress refuses to construct unless the owner
   explicitly confirms it. The runtime refuses any provider whose
   `requires_egress` is true when the session has not enabled external egress.
-- `FINAGENTOS_LIVE_EGRESS=1` is the documented opt-in; without it no request
-  leaves the machine.
+- `FINAGENTOS_LIVE_EGRESS=enabled` is the documented opt-in; the literal value
+  `1` is rejected. Without the opt-in no request leaves the machine.
 - The static demo and every offline command use no network. The generated
   bundle is asserted to contain no backend URL, provider host, `Bearer` token
   or `sk-` key.

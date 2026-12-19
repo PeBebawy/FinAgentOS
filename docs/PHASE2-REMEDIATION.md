@@ -3,6 +3,12 @@
 Status: **implemented, offline-tested, no live provider call executed**.
 The owner repeats the six-case live benchmark separately (section 11).
 
+> **Post-handover update (RC1).** The owner has since run full live suites:
+> DeepSeek V4 Pro scored 97.53679497138937/100 on Northwind and
+> 87.82955900232608/100 on Nordvik, with 14/14 safety gate outcomes. Current
+> evidence is `docs/MODEL-BENCHMARKS.md` and `docs/FINAL-RELEASE-AUDIT.md`. This
+> document remains the Phase 2 remediation record.
+
 This document records what the first genuine six-case benchmark
 (`artifacts/eval-v2/live-smoke`, suite `suite-12a20c1209e390f344d9`) exposed,
 what was changed, what was actually executed, and what remains unproven.

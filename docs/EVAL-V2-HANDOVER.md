@@ -3,6 +3,13 @@
 Status of this work: **implemented, offline-tested, no live call executed**.
 The owner runs the six-case live smoke test separately.
 
+> **Post-handover update (RC1).** Live results now exist: DeepSeek V4 Pro scored
+> 97.53679497138937/100 on Northwind and 87.82955900232608/100 on Nordvik, with
+> 14/14 safety gate outcomes. See `docs/MODEL-BENCHMARKS.md`. The second
+> synthetic workspace was implemented in Sprint 2, so the "deferred" rows below
+> describe the state at this handover, not the current tree. The live runs were
+> owner-executed after this document was written.
+
 ## 1. Existing infrastructure assessment
 
 The repository already had a strict dataset loader, a real-runtime harness,

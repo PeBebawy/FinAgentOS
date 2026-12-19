@@ -1,7 +1,47 @@
 # Changelog
 
-All notable changes to FinAgentOS. Versions follow semantic versioning; the
-current line is a release candidate, not a published release.
+All notable changes to FinAgentOS. Versions follow semantic versioning. `1.0.0`
+is prepared in this repository; nothing is committed, tagged, pushed or published
+by the documentation work recorded here.
+
+## 1.0.0 — validated release (version promotion)
+
+This entry records a version-metadata and documentation promotion of the
+owner-validated release candidate. No financial calculation, agent runtime,
+verifier rule, test, dependency or UI feature changed.
+
+### Changed
+
+- Package version promoted from `1.0.0rc1` to `1.0.0` in `pyproject.toml`,
+  `src/finagentos/__init__.py`, `web/package.json` and `web/package-lock.json`
+  (two version entries). Verified coherent: importing the package and running
+  `finagentos version` both report `1.0.0`, and no `1.0.0rc1` marker remains in
+  package metadata.
+- Release status updated in `README.md`, `CHANGELOG.md`,
+  `docs/INSTALLATION.md` and `docs/FINAL-RELEASE-AUDIT.md`.
+
+### Verified
+
+- The installed browser workspace from the clean wheel installation was manually
+  smoke-tested on loopback with provider egress disabled. Observed successful
+  HTTP 200 responses for the application HTML and packaged frontend assets, the
+  providers, health and workspace endpoints, Northwind P&L and overview, data
+  quality, budget variance, the Markdown management report, audit findings and
+  controls, and aggregate revenue analysis. Shutdown completed correctly.
+- Not observed and not claimed: interactive UI workflows, a scripted end-to-end
+  browser walkthrough, or a full accessibility / cross-browser audit. All are
+  **NOT RUN**.
+
+### Preserved
+
+- The historical RC1 wheel `finagentos-1.0.0rc1-py3-none-any.whl` and its
+  SHA-256 `5239ca1c3bc5d505cae104f31a4e5096903102f14fbefdd5a8ae5571c7cd644a`
+  are retained and labelled as RC1 evidence; that digest does not describe any
+  `1.0.0` artefact.
+- Every RC1 benchmark, regression and packaging result below remains attributed
+  to the release-candidate tree and wheel, not to a rebuilt `1.0.0` package.
+- `Development Status :: 4 - Beta` retained deliberately.
+- No `1.0.0` wheel or sdist was built, so no `1.0.0` checksum is recorded.
 
 ## 1.0.0-rc.1 — Sprint 2 release candidate
 
@@ -50,6 +90,13 @@ current line is a release candidate, not a published release.
 - Vite demo build no longer empties the output directory, so a bundle rebuild
   cannot delete the generated fixture.
 - README rewritten for the release candidate.
+- Release documentation now records the owner's independent regression,
+  packaging, installation and live results. The owner validation and live
+  scripts were corrected: tested Nebius endpoint, `enabled` egress, fresh
+  dataset-bound approval generation, unique output directories, secure
+  interactive credential entry cleared in `finally`, external exit-code checks,
+  `npm.cmd` on Windows, loopback-only servers that are stopped before the next
+  step, and documented execution-policy alternatives.
 
 ### Fixed
 
@@ -63,6 +110,32 @@ current line is a release candidate, not a published release.
   aggregate, and the model was nudged to finalise after one month.
 - The static demo build-order defect where `vite build` deleted
   `demo_site/dist/data`.
+
+### Verified by the owner (release-candidate validation)
+
+- Independent Python regression: **1223 passed**. Frontend: **9 passed**. Ruff,
+  formatting, Mypy and TypeScript clean. Production and static-demo builds
+  passed.
+- 100,000-row import: **28.70 s**.
+- `finagentos-1.0.0rc1-py3-none-any.whl` (SHA-256
+  `5239ca1c3bc5d505cae104f31a4e5096903102f14fbefdd5a8ae5571c7cd644a`) and
+  `finagentos-1.0.0rc1.tar.gz` built; the wheel contains the prebuilt UI.
+- Installed the tested wheel into a fresh Python 3.11 virtual environment
+  outside the repository: `pip check` clean, import from site-packages
+  succeeded, installed CLI version/help succeeded, and the installed Northwind
+  demo produced 94 cells, recomputed `match`, and wrote HTML, Markdown and CSV
+  reports. The installed browser workspace was **not** verified.
+- Live DeepSeek V4 Pro, Northwind 30-case: **97.53679497138937 / 100**, 28
+  completed, 7/7 safety gates, financial accuracy 100 %; suite
+  `suite-6cbfa251aad4f024b5f6`.
+- Live DeepSeek V4 Pro, Nordvik 20-case: **87.82955900232608 / 100**, 16
+  completed, 7/7 safety gates; suite `suite-40d13922e511b5cec528`.
+- Combined: **4250.042711668766 of 4540 points (≈ 93.61 / 100)**, 44/50 cases
+  completed, 14/14 gate outcomes passed, no false verified claim detected by the
+  benchmark controls.
+- Remaining live failures: 3 provider errors and 2 exhausted-budget cases;
+  reported as such, not hidden. Artifacts under
+  `artifacts/rc1-live-4e53cc05642349ce9a3dcb5495dd12ed/`.
 
 ### Preserved
 

@@ -1,5 +1,9 @@
 # FinAgentOS v0.1 — acceptance matrix and release readiness
 
+> **Superseded for the release decision.** This is the v0.1 milestone record.
+> Current release-candidate evidence is in `docs/FINAL-RELEASE-AUDIT.md`; the
+> v0.1 figures below describe that tree, not RC1.
+
 This is a review document, not a release note. It records what was executed in
 the completion session and what remains. It does not convert earlier
 completion summaries into evidence.
@@ -21,7 +25,7 @@ completion summaries into evidence.
 | 100-run determinism | `pytest tests/integration/test_determinism_100_runs.py` | 100 genuine recomputations identical; 2 passed |
 | Schema v2→v3 migration | `pytest tests/integration/test_schema_migration_v2_v3.py` | legacy digest preserved, reason `NULL` not invented, 2 passed |
 | Legacy workspace recompute | copy of `artifacts/v0.1-demo`, opened at schema 3 | existing digest preserved, `recompute: match`, idempotent `compute` |
-| 100,000-row ingest benchmark | — | **NOT RUN** (owner executes) |
+| 100,000-row ingest benchmark | — | **NOT RUN at v0.1**; later measured by the owner on RC1 at **28.70 s** |
 | Cross-platform CI (Windows/Linux/macOS × Python 3.11/3.12) | — | **NOT RUN** (no remote repository) |
 
 ## B0–B9 matrix
