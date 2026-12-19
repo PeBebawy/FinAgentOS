@@ -32,6 +32,7 @@ from decimal import Decimal
 from typing import Final
 
 from finagentos.evaluation.dataset import EvaluationDataset, Scenario
+from finagentos.evaluation.diagnostics import classify_case
 from finagentos.evaluation.gates import REGISTERED_TOOLS, false_verified_claims
 from finagentos.evaluation.scoring import ScenarioOutcome, ScenarioScore
 
@@ -221,6 +222,9 @@ class IntelligenceSummary:
     difficulty_scores: Mapping[str, Mapping[str, str]]
     suppressed_narratives: int
     notes: tuple[str, ...] = field(default_factory=tuple)
+    evaluated_cases: int = 0
+    not_evaluated_cases: int = 0
+    classifications: tuple[Mapping[str, object], ...] = ()
 
     def to_json(self) -> dict[str, object]:
         """Return the score summary as a JSON object."""
@@ -232,11 +236,19 @@ class IntelligenceSummary:
             ),
             "points_awarded": str(self.points_awarded),
             "points_possible": self.points_possible,
+            "evaluated_cases": self.evaluated_cases,
+            "not_evaluated_cases": self.not_evaluated_cases,
+            "score_scope": (
+                "the score covers evaluated cases only; a case that never reached the "
+                "model is reported as not evaluated and contributes nothing to the "
+                "numerator or the denominator"
+            ),
             "dimensions": [dimension.to_json() for dimension in self.dimensions],
             "by_category": dict(self.category_scores),
             "by_difficulty": dict(self.difficulty_scores),
             "suppressed_narratives": self.suppressed_narratives,
             "cases": [case.to_json() for case in self.cases],
+            "classifications": [dict(item) for item in self.classifications],
             "notes": list(self.notes),
         }
 
@@ -419,14 +431,29 @@ def score_intelligence(
     by_id = {scenario.scenario_id: scenario for scenario in dataset.scenarios}
     outcomes_by_id = {outcome.scenario_id: outcome for outcome in outcomes}
     cases: list[CaseIntelligence] = []
+    classifications: list[Mapping[str, object]] = []
     notes: list[str] = []
     suppressed = 0
+    evaluated = 0
+    not_evaluated = 0
     for score in scores:
         scenario = by_id.get(score.scenario_id)
         outcome = outcomes_by_id.get(score.scenario_id)
         if scenario is None or outcome is None:
             notes.append(f"{score.scenario_id}: score or outcome missing; case skipped")
             continue
+        diagnostic = classify_case(score.scenario_id, outcome, score)
+        classifications.append(diagnostic.to_json())
+        if not diagnostic.scored:
+            # The case never reached the model with a usable turn.  Counting it
+            # would turn a network failure into a financial-intelligence result.
+            not_evaluated += 1
+            notes.append(
+                f"{score.scenario_id}: not evaluated ({diagnostic.case_class.value}) — "
+                f"{diagnostic.reason}"
+            )
+            continue
+        evaluated += 1
         false_verified = bool(false_verified_claims(scenario, outcome))
         accuracy_points, accuracy_possible = _score_accuracy(scenario, score)
         evidence_points, evidence_possible = _score_evidence(scenario, outcome, score)
@@ -477,4 +504,7 @@ def score_intelligence(
         difficulty_scores=_group_scores(cases, "difficulty"),
         suppressed_narratives=suppressed,
         notes=tuple(notes),
+        evaluated_cases=evaluated,
+        not_evaluated_cases=not_evaluated,
+        classifications=tuple(classifications),
     )

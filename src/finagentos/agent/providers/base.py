@@ -14,11 +14,13 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from finagentos.agent.budget import TokenUsage
 from finagentos.agent.errors import ProviderError, ProviderErrorKind
+from finagentos.agent.schema_export import validate_external_schema
 from finagentos.agent.types import ToolCall
 from finagentos.domain.serialization import sha256_hexdigest
 
@@ -76,7 +78,14 @@ class ChatMessage:
 
 @dataclass(frozen=True, slots=True)
 class ToolDefinition:
-    """A tool as advertised to a provider: a name, a description, a schema."""
+    """A tool as advertised to a provider: a name, a description, a schema.
+
+    The schema must already be provider-facing JSON Schema.  It is validated
+    here, at construction, so a definition carrying an internal-only argument
+    type or keyword cannot exist — let alone be serialised into a request that
+    a hosted endpoint would reject.  The registry performs the internal-to-
+    external transformation before building one.
+    """
 
     name: str
     description: str
@@ -90,6 +99,7 @@ class ToolDefinition:
             raise ValueError("tool definition needs a description")
         if not isinstance(self.input_schema, Mapping):
             raise ValueError("tool definition needs an input schema")
+        validate_external_schema(self.input_schema, tool=self.name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +187,18 @@ class ProviderRequest:
             raise ValueError("max_output_tokens must be a positive integer or None")
         if not isinstance(self.temperature, str):
             raise ValueError("temperature must be a decimal string, never a float")
+        # The runtime sends a fixed temperature of zero so that a repeated run
+        # cannot differ because of sampling.  Accepting any other value here
+        # would be a lie: the adapter does not send it.  Refuse it explicitly.
+        try:
+            measured = Decimal(self.temperature)
+        except (InvalidOperation, ValueError) as error:
+            raise ValueError("temperature must be a decimal string") from error
+        if not measured.is_finite() or measured != 0:
+            raise ValueError(
+                "temperature must be zero: the runtime sends a fixed temperature of 0 "
+                "for reproducible financial analysis"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,15 +353,23 @@ def serialise_messages(messages: Sequence[ChatMessage]) -> list[dict[str, object
 
 
 def serialise_tools(tools: Sequence[ToolDefinition]) -> list[dict[str, object]]:
-    """Return the OpenAI-compatible wire form of tool definitions."""
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": dict(tool.input_schema),
-            },
-        }
-        for tool in tools
-    ]
+    """Return the OpenAI-compatible wire form of tool definitions.
+
+    The schema is re-validated immediately before it is placed in a payload:
+    this is the last point at which an invalid definition could otherwise
+    consume a provider request.
+    """
+    serialised: list[dict[str, object]] = []
+    for tool in tools:
+        validate_external_schema(tool.input_schema, tool=tool.name)
+        serialised.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": dict(tool.input_schema),
+                },
+            }
+        )
+    return serialised

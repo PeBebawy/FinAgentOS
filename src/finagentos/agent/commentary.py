@@ -168,7 +168,7 @@ def build_financial_commentary(facts: Sequence[VerifiedFact]) -> tuple[str, ...]
     if any(fact.metric_identity.startswith("decomposition:") for fact in facts):
         statements.append(
             "Rate, volume and unexplained amounts are an arithmetic decomposition; "
-            "they are not proven causes."
+            "they are not a proven cause of the result."
         )
     return tuple(statements)
 

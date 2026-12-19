@@ -424,6 +424,27 @@ differ by purpose**: articulation versus variance ranking. No tool computes a va
 every output field is copied from a `ModelCell` (AC-17.2). No write, shell, network or
 import tool exists in the registry, and a test asserts it (AC-7.8).
 
+#### 9.1.1 Internal versus provider-facing schema
+
+The `input_schema` above is the **internal argument contract**. It uses two
+argument types that JSON Schema does not define:
+
+| Internal type | Meaning | Provider-facing form |
+|---|---|---|
+| `decimal` | a canonical decimal *string*, never a JSON float | `{"type": "string", "pattern": "^-?\\d{1,28}(?:\\.\\d{1,12})?$"}` |
+| `claim` | one typed financial claim object | a closed object with the twelve required claim fields |
+
+`finagentos.agent.schema_export` transforms the internal schema into valid
+external JSON Schema and validates the result against a closed keyword/type
+profile. The transformation runs while a `ToolSpec` is constructed, while a
+`ToolDefinition` is constructed, and once more in `serialise_tools()` before a
+payload is dispatched; an unexportable schema raises `ToolSchemaError` locally
+and never consumes a provider request. The internal validator is unchanged, so
+internal validation is as strict as before. The exported claim object declares
+`additionalProperties: false` and no verification-status field, so a
+model-supplied status is unrepresentable. See
+`docs/PROVIDER-INTEROPERABILITY.md`.
+
 ### 9.2 Bounded runtime and budgets
 
 The loop: ask the governor for a model call → the provider returns tool calls or a final

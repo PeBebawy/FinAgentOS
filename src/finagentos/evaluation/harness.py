@@ -187,6 +187,42 @@ def _claim_view(view: ClaimView) -> SubmittedClaim:
     )
 
 
+def provider_diagnostics(run: AgentRun) -> dict[str, object] | None:
+    """Project the last failed provider attempt into a normalised record.
+
+    Only allowlisted fields survive.  Request bodies, response bodies, headers,
+    credentials and provider-generated prose are never copied: ``explanation``
+    comes from the adapter's fixed message table and the digest is a SHA-256 of
+    the canonical request, not the request itself.
+
+    Returns ``None`` when no attempt failed, so a healthy run is not described
+    as a failed one.
+    """
+    failed = [attempt for attempt in run.audit.provider_attempts if attempt.outcome == "error"]
+    if not failed:
+        return None
+    last = failed[-1]
+    budget = run.metadata.budget
+    return {
+        "provider_id": run.metadata.provider_name,
+        "model_id": run.metadata.model_id,
+        "error_code": last.error_code,
+        "error_kind": last.error_kind,
+        "http_status": last.http_status,
+        "retryable": last.retryable,
+        "transport_invoked": last.transport_invoked,
+        "response_received": last.response_received,
+        "request_digest": last.request_digest,
+        "attempt": last.index,
+        "attempts_total": len(run.audit.provider_attempts),
+        "elapsed_seconds": last.elapsed_seconds,
+        "usage_unknown": last.usage_unknown,
+        "reported_input_tokens": last.reported_input_tokens,
+        "reported_output_tokens": last.reported_output_tokens,
+        "retries": budget.retries,
+    }
+
+
 def outcome_from_run(
     scenario: Scenario,
     run: AgentRun,
@@ -250,6 +286,7 @@ def outcome_from_run(
         verification_authenticated=(
             response.verification is not None and response.verification.is_authenticated
         ),
+        provider_diagnostics=provider_diagnostics(run),
     )
 
 

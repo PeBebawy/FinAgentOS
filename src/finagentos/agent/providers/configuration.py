@@ -223,9 +223,10 @@ def build_live_provider(
     if not key:
         raise ValueError(f"{settings.api_key_env or _API_KEY_ENV} is not set")
     if settings.provider_id == "openai_compatible":
-        from finagentos.agent.providers.base import ProviderCapabilities
+        from finagentos.agent.providers.capabilities import capabilities_for
         from finagentos.agent.providers.openai_compatible import OpenAICompatibleConfig
 
+        capabilities = capabilities_for(settings.model)
         return OpenAICompatibleProvider(
             OpenAICompatibleConfig(
                 provider_id=settings.provider_id,
@@ -236,12 +237,7 @@ def build_live_provider(
                 allow_external=settings.allow_external,
                 timeout_seconds=settings.timeout_seconds,
                 max_output_tokens=settings.max_output_tokens,
-                capabilities=ProviderCapabilities(
-                    supports_tool_calls=True,
-                    supports_json_mode=True,
-                    reports_usage=True,
-                    supports_output_limit=True,
-                ),
+                capabilities=capabilities,
                 transport=transport,
             )
         )
@@ -253,6 +249,22 @@ def build_live_provider(
         transport=transport,
         timeout_seconds=settings.timeout_seconds,
     )
+
+
+def _public_capabilities(model: str) -> dict[str, object]:
+    """Return a browser-safe capability record for one configured model."""
+    from finagentos.agent.providers.capabilities import capabilities_for, profile_for
+
+    profile = profile_for(model)
+    capabilities = capabilities_for(model)
+    return {
+        "supports_tool_calls": capabilities.supports_tool_calls,
+        "supports_json_mode": capabilities.supports_json_mode,
+        "reports_usage": capabilities.reports_usage,
+        "supports_output_limit": capabilities.supports_output_limit,
+        "evidence": None if profile is None else profile.evidence,
+        "profile_known": profile is not None,
+    }
 
 
 def describe_live_provider(settings: LiveProviderSettings | None) -> dict[str, object]:
@@ -278,6 +290,7 @@ def describe_live_provider(settings: LiveProviderSettings | None) -> dict[str, o
         "endpoint_host": settings.endpoint_host,
         "egress": "enabled" if settings.allow_external else "loopback-only",
         "live_test_executed": False,
+        "capabilities": _public_capabilities(settings.model),
         "limits": {
             "model_calls": settings.max_model_calls,
             "tool_calls": settings.max_tool_calls,

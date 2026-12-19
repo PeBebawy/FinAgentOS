@@ -284,15 +284,17 @@ def test_simple_metric_question_finalizes_in_two_calls_and_one_tool(
 def test_finalization_reserve_turns_a_thin_token_budget_into_a_final_answer(
     context: WorkspaceAgentContext,
 ) -> None:
-    # The P&L payload now also carries claim descriptors, so the "thin"
-    # budget is proportionally larger; the reserve behaviour under test is
-    # unchanged: one investigation call, then a tool-free final answer.
+    # The P&L payload also carries claim descriptors, and the exported tool
+    # schemas are now valid JSON Schema (a larger, more explicit claim object).
+    # The conservative byte-based estimator therefore reserves more per call, so
+    # the "thin" budget is proportionally larger; the reserve behaviour under
+    # test is unchanged: one investigation call, then a tool-free final answer.
     session = build_agent_session(
         context,
         session_id="s-reserve",
         provider_name="scripted-fake",
         model_id="fake-model",
-        limits=BudgetLimits(max_tokens=15_500),
+        limits=BudgetLimits(max_tokens=17_500),
     )
     provider = ScriptedProvider(
         [

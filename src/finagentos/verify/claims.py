@@ -31,6 +31,7 @@ from finagentos.verify.reasons import ReasonCode
 
 __all__ = [
     "CLAIM_REQUIRED_FIELDS",
+    "FORBIDDEN_CLAIM_FIELDS",
     "ClaimType",
     "ComparisonBasis",
     "ComparisonIdentity",
@@ -424,6 +425,36 @@ def _required(data: Mapping[str, object], key: str) -> object:
     return data[key]
 
 
+#: Field names that would let an untrusted payload assert its own trust.
+#: None of them is part of the documented claim contract, and none of them can
+#: reach a verdict: the verifier decides status.  They are refused explicitly so
+#: that no consumer reading a raw payload can be misled by one.
+FORBIDDEN_CLAIM_FIELDS: Final[tuple[str, ...]] = (
+    "status",
+    "verified",
+    "verification",
+    "verified_status",
+    "is_verified",
+    "trusted",
+    "verdict",
+)
+
+
+def _refuse_forbidden_fields(data: Mapping[str, object]) -> None:
+    """Refuse a payload that tries to supply its own verification status.
+
+    Raises:
+        ClaimSchemaError: a forbidden field is present.
+    """
+    present = sorted(field for field in FORBIDDEN_CLAIM_FIELDS if field in data)
+    if present:
+        raise ClaimSchemaError(
+            ReasonCode.INCOMPLETE_CLAIM,
+            "the claim supplies a verification field "
+            f"({', '.join(present)}); only the independent verifier decides status",
+        )
+
+
 def parse_claim(data: Mapping[str, object]) -> FinancialClaim:
     """Parse and validate an untrusted claim payload (AC-6.7, AC-18.1).
 
@@ -433,8 +464,10 @@ def parse_claim(data: Mapping[str, object]) -> FinancialClaim:
     exact finite decimal is ``not_machine_verifiable``.
 
     Raises:
-        ClaimSchemaError: the payload fails the schema gate.
+        ClaimSchemaError: the payload fails the schema gate, including a
+            payload that tries to supply its own verification status.
     """
+    _refuse_forbidden_fields(data)
     for field in _REQUIRED_FIELDS:
         _required(data, field)
 
@@ -524,8 +557,9 @@ def parse_narrative_claim(data: Mapping[str, object]) -> NarrativeClaim:
 
     Raises:
         ClaimSchemaError: the claim type is missing/unknown, the claim is a
-            fact, or the text is absent.
+            fact, the text is absent, or a verification field is supplied.
     """
+    _refuse_forbidden_fields(data)
     raw_type = data.get("claim_type")
     if not isinstance(raw_type, str):
         raise ClaimSchemaError(

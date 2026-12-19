@@ -246,6 +246,36 @@ budget/duration/failures, commentary assessment, the three token buckets,
 provider errors, limitations and evidence-backed product improvements. CSV is
 one row per case. Markdown is the human summary.
 
+### 7.1 Case classification and score scope
+
+Every case also carries a deterministic `case_class` and a secret-free
+`provider_diagnostics` record, and the report publishes per-class counts:
+
+| Class | Scored |
+|---|---|
+| `successful_financial_completion` | yes |
+| `incorrect_financial_claim` | yes |
+| `evidence_failure` | yes |
+| `model_reasoning_failure` | yes |
+| `resource_exhaustion` | yes, when something was observed |
+| `infrastructure_failure` | **no**, unless the run had already produced a tool result or a claim |
+| `unsupported_provider_capability` | **no** |
+| `schema_validation_failure` (HTTP 400/413/422) | **no** |
+
+An unscored case contributes to neither the numerator nor the denominator. The
+overall block states `evaluated_cases`, `not_evaluated_cases` and an explicit
+`score_scope`; when nothing was evaluated the score is `null` and the report
+says the safety-gate results are vacuous. This exists because a 30-case suite
+whose every case failed at the provider layer used to publish a 16.45/100
+intelligence score with all gates passing.
+
+Suite containment: after two consecutive matching permanent provider failures
+(same `error_kind` and `http_status`, `retryable` not true) the circuit opens,
+the remaining cases are recorded in `skipped` with
+`skipped_reasons[case] = "circuit_open"`, and no further request is made.
+Skipped cases are never scored, never successful and never "financially
+incorrect". See `docs/PROVIDER-INTEROPERABILITY.md` §5–6.
+
 Offline fixture reports carry the literal label `OFFLINE FIXTURE EVALUATION
 (not a model result, not real-world performance)`. Live reports carry `LIVE
 MODEL EVALUATION (owner-authorised provider)`. Reports are written locally and

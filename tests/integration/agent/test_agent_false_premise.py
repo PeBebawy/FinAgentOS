@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from finagentos.agent.budget import BudgetLimits
 from finagentos.agent.providers.fake import ScriptedProvider, text_answer, tool_turn
 from finagentos.agent.runtime import AgentRuntime
 from finagentos.agent.types import AgentQuestion, AgentRequest, ToolCall
@@ -46,9 +47,13 @@ def _variance_descriptor(context: WorkspaceAgentContext) -> dict[str, Any]:
     return next(item for item in raw if isinstance(item, dict) and item["role"] == "variance")
 
 
-def _session(context: WorkspaceAgentContext):
+def _session(context: WorkspaceAgentContext, *, max_tokens: int = 32_000):
     return build_agent_session(
-        context, session_id="s-adv", provider_name="scripted-fake", model_id="fake-model"
+        context,
+        session_id="s-adv",
+        provider_name="scripted-fake",
+        model_id="fake-model",
+        limits=BudgetLimits(max_tokens=max_tokens),
     )
 
 
@@ -112,7 +117,10 @@ def test_repeated_unknown_cell_verifications_are_bounded(
     )
     run = AgentRuntime().run(
         AgentRequest("r-loop", AgentQuestion(ADV_QUESTION)),
-        _session(context),
+        # The exported tool schemas are now valid JSON Schema, so the
+        # conservative estimator reserves more per call; the bounded-verification
+        # behaviour under test is unchanged.
+        _session(context, max_tokens=44_000),
         context,
         provider,
     )

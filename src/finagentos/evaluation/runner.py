@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -43,6 +43,7 @@ from finagentos.evaluation.dataset import (
     Scenario,
     canonical_dataset_digest,
 )
+from finagentos.evaluation.diagnostics import CASE_CLASSIFICATION_VERSION, classify_case
 from finagentos.evaluation.fixtures import fixture_factory
 from finagentos.evaluation.harness import ProviderFactory, evaluate_scenario
 from finagentos.evaluation.scoring import (
@@ -336,6 +337,7 @@ class CaseRunRecord:
     score: ScenarioScore
     resumed: bool = False
     provider_error: bool = False
+    case_class: str = ""
 
     def to_json(self) -> dict[str, object]:
         """Return the case record as a JSON object."""
@@ -344,6 +346,12 @@ class CaseRunRecord:
             "status": self.status,
             "resumed": self.resumed,
             "provider_error": self.provider_error,
+            "case_class": self.case_class,
+            "provider_diagnostics": (
+                None
+                if self.outcome.provider_diagnostics is None
+                else dict(self.outcome.provider_diagnostics)
+            ),
             "outcome": self.outcome.to_json(),
             "score": self.score.to_json(),
         }
@@ -371,6 +379,8 @@ class SuiteResult:
     plan: tuple[str, ...] = ()
     authorization_id: str | None = None
     run_label: str = ""
+    skipped_reasons: Mapping[str, str] = field(default_factory=dict)
+    circuit_breaker: Mapping[str, object] | None = None
 
     @property
     def outcomes(self) -> tuple[ScenarioOutcome, ...]:
@@ -462,6 +472,10 @@ class SuiteResult:
             "plan": list(self.plan),
             "usage": self.usage(),
             "skipped": list(self.skipped),
+            "skipped_reasons": dict(self.skipped_reasons),
+            "circuit_breaker": (
+                None if self.circuit_breaker is None else dict(self.circuit_breaker)
+            ),
             "provider_errors": list(self.provider_errors),
             "cases": [record.to_json() for record in self.records],
         }
@@ -480,6 +494,7 @@ def evaluation_versions() -> dict[str, str]:
         "contract_version": CLAIM_CONTRACT_VERSION,
         "registry_version": REGISTRY_VERSION,
         "commentary_version": COMMENTARY_LAYER_VERSION,
+        "classification_version": CASE_CLASSIFICATION_VERSION,
     }
 
 
@@ -514,6 +529,7 @@ def _suite_identity(
             versions["coverage_version"],
             versions["prompt_version"],
             versions["contract_version"],
+            versions["classification_version"],
             label,
         )
     )
@@ -537,17 +553,22 @@ def _load_case(path: Path, scenario: Scenario) -> CaseRunRecord | None:
     if not isinstance(raw_outcome, dict):
         return None
     outcome = outcome_from_json(raw_outcome)
+    score = score_scenario(scenario, outcome)
     return CaseRunRecord(
         scenario_id=scenario.scenario_id,
         status=str(payload.get("status", "evaluated")),
         outcome=outcome,
-        score=score_scenario(scenario, outcome),
+        score=score,
         resumed=True,
         provider_error=bool(payload.get("provider_error", False)),
+        case_class=classify_case(scenario.scenario_id, outcome, score).case_class.value,
     )
 
 
 _PROVIDER_FAILURES: Final[frozenset[str]] = frozenset({"provider_error", "provider_timeout"})
+
+#: Consecutive matching permanent provider failures that open a suite circuit.
+_CIRCUIT_FAILURE_THRESHOLD: Final[int] = 2
 
 
 def run_suite(
@@ -601,12 +622,16 @@ def run_suite(
             finished_at=started_at,
             plan=plan,
             run_label=run_label,
+            skipped_reasons={case.scenario_id: "dry_run" for case in cases},
         )
     if provider_factory is None:
         raise ValueError("a non-dry-run suite needs a provider factory")
     skipped: list[str] = []
+    skipped_reasons: dict[str, str] = {}
     if suite_limits.max_cases is not None and len(cases) > suite_limits.max_cases:
-        skipped.extend(case.scenario_id for case in cases[suite_limits.max_cases :])
+        for case in cases[suite_limits.max_cases :]:
+            skipped.append(case.scenario_id)
+            skipped_reasons[case.scenario_id] = "suite_case_cap"
         cases = cases[: suite_limits.max_cases]
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -619,8 +644,19 @@ def run_suite(
     model_name = "unknown"
     snapshot = snapshot_id
     digest = ""
+    #: Circuit breaker state: the last permanent failure key and how many times
+    #: it occurred consecutively.  Two matching permanent failures are enough
+    #: evidence that every equivalent request will fail; the rest of the suite
+    #: is left unexecuted rather than spending the remaining budget on it.
+    last_failure_key: tuple[str, int | None] | None = None
+    consecutive_failures = 0
+    circuit: dict[str, object] | None = None
 
     for scenario in cases:
+        if circuit is not None:
+            skipped.append(scenario.scenario_id)
+            skipped_reasons[scenario.scenario_id] = "circuit_open"
+            continue
         if resume:
             stored = _load_case(_case_path(output_dir, scenario.scenario_id), scenario)
             if stored is not None:
@@ -639,15 +675,19 @@ def run_suite(
             > suite_limits.max_model_calls
         ):
             skipped.append(scenario.scenario_id)
+            skipped_reasons[scenario.scenario_id] = "suite_model_call_cap"
             continue
         if used_tool_calls > suite_limits.max_tool_calls:
             skipped.append(scenario.scenario_id)
+            skipped_reasons[scenario.scenario_id] = "suite_tool_call_cap"
             continue
         if used_tokens > suite_limits.max_tokens:
             skipped.append(scenario.scenario_id)
+            skipped_reasons[scenario.scenario_id] = "suite_token_cap"
             continue
         if used_seconds > suite_limits.max_wall_seconds:
             skipped.append(scenario.scenario_id)
+            skipped_reasons[scenario.scenario_id] = "suite_wall_clock_cap"
             continue
         try:
             outcome, snapshot, digest = evaluate_scenario(
@@ -661,6 +701,7 @@ def run_suite(
             )
         except Exception as error:
             skipped.append(scenario.scenario_id)
+            skipped_reasons[scenario.scenario_id] = "runner_exception"
             failure_path = output_dir / "failures" / f"{scenario.scenario_id}.json"
             failure_path.parent.mkdir(parents=True, exist_ok=True)
             failure_path.write_text(
@@ -681,13 +722,49 @@ def run_suite(
         provider_name = outcome.provider
         model_name = outcome.model
         score = score_scenario(scenario, outcome)
+        diagnostic = classify_case(scenario.scenario_id, outcome, score)
         record = CaseRunRecord(
             scenario_id=scenario.scenario_id,
             status="evaluated",
             outcome=outcome,
             score=score,
             provider_error=outcome.stop_reason in _PROVIDER_FAILURES,
+            case_class=diagnostic.case_class.value,
         )
+        # A permanent provider failure that repeats is not retried case after
+        # case: two consecutive matching permanent failures open the circuit.
+        if record.provider_error and outcome.provider_diagnostics is not None:
+            diagnostics = outcome.provider_diagnostics
+            raw_status = diagnostics.get("http_status")
+            status_code: int | None = (
+                raw_status
+                if isinstance(raw_status, int) and not isinstance(raw_status, bool)
+                else None
+            )
+            key: tuple[str, int | None] = (
+                str(diagnostics.get("error_kind") or "unknown"),
+                status_code,
+            )
+            permanent = diagnostics.get("retryable") is not True
+            consecutive_failures = (
+                consecutive_failures + 1 if permanent and key == last_failure_key else 1
+            )
+            last_failure_key = key if permanent else None
+            if permanent and consecutive_failures >= _CIRCUIT_FAILURE_THRESHOLD:
+                circuit = {
+                    "state": "open",
+                    "error_kind": key[0],
+                    "http_status": key[1],
+                    "consecutive_failures": consecutive_failures,
+                    "opened_at_case": scenario.scenario_id,
+                    "policy": (
+                        "two consecutive matching permanent provider failures stop further "
+                        "equivalent requests; remaining cases are recorded as not executed"
+                    ),
+                }
+        else:
+            last_failure_key = None
+            consecutive_failures = 0
         records.append(record)
         used_model_calls += int(outcome.budget.get("model_calls", 0))
         used_tool_calls += int(outcome.budget.get("tool_calls", 0))
@@ -728,6 +805,8 @@ def run_suite(
         finished_at=finished_at,
         authorization_id=authorization_id,
         run_label=run_label,
+        skipped_reasons=skipped_reasons,
+        circuit_breaker=circuit,
     )
     journal = output_dir / "suite.json"
     journal.write_text(

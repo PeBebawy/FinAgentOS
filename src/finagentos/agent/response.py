@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import decimal
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
@@ -1056,22 +1056,46 @@ def _largest_variance(items: list[dict[str, object]]) -> str:
 
 
 def _limitations(tool_results: tuple[ToolResult, ...]) -> tuple[str, ...]:
-    """Collect data-quality limitations actually reported by the tools."""
+    """Collect data-quality limitations actually reported by the tools.
+
+    A limitation the kernel already stated must reach the user: a numeric
+    answer whose only support is the model's prose is suppressed, so a
+    disclosure that exists only in a tool payload would otherwise be lost.
+    Nothing is computed here — the sentences are copied from the tool output.
+    """
     limitations: list[str] = []
     for result in tool_results:
-        if result.name != "get_data_quality" or result.status.value != "ok":
+        if result.status.value != "ok":
+            continue
+        if result.name == "get_data_quality":
+            reported = result.payload.get("limitations")
+            if isinstance(reported, list):
+                for item in reported:
+                    if isinstance(item, str) and item:
+                        limitations.append(item[:300])
+            unavailable = result.payload.get("unavailable_values")
+            if isinstance(unavailable, list) and unavailable:
+                limitations.append(
+                    f"{len(unavailable)} financial values are unavailable in this "
+                    "snapshot; see the tool output for their reasons"
+                )
             continue
         reported = result.payload.get("limitations")
         if isinstance(reported, list):
             for item in reported:
                 if isinstance(item, str) and item:
                     limitations.append(item[:300])
-        unavailable = result.payload.get("unavailable_values")
-        if isinstance(unavailable, list) and unavailable:
-            limitations.append(
-                f"{len(unavailable)} financial values are unavailable in this "
-                "snapshot; see the tool output for their reasons"
-            )
+        items = result.payload.get("items")
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                if item.get("zero_budget") is True and item.get("variance_pct") is None:
+                    limitations.append(
+                        "The comparison amount is zero, so the relative variance is "
+                        "undefined; it is not zero percent."
+                    )
+                    break
     if not any(result.name == "get_data_quality" for result in tool_results):
         limitations.append(
             "data-quality findings were not queried by the model; treat coverage as unverified"

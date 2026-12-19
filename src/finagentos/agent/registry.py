@@ -28,8 +28,10 @@ from finagentos.agent.errors import (
     ToolNotFoundError,
 )
 from finagentos.agent.providers.base import ToolDefinition
+from finagentos.agent.schema_export import export_tool_schema, validate_external_schema
 from finagentos.agent.types import ToolCall, ToolResult, ToolResultStatus
 from finagentos.domain.serialization import canonical_json, sha256_hexdigest
+from finagentos.verify.claims import FORBIDDEN_CLAIM_FIELDS
 from finagentos.verify.fact_pack import FactPack
 
 __all__ = [
@@ -100,13 +102,25 @@ class ToolSpec:
             raise ValueError("tool handler must be callable")
         if self.max_payload_bytes < 1024:
             raise ValueError("tool payload limit must be at least 1 KiB")
+        # A specification that cannot be exported as valid JSON Schema is a
+        # local defect: fail while building the registry, not while a provider
+        # request is being dispatched.
+        export_tool_schema(self.input_schema, tool=self.name)
 
     def definition(self) -> ToolDefinition:
-        """Return the provider-facing definition of this tool."""
+        """Return the provider-facing definition of this tool.
+
+        The internal argument schema is transformed into valid external JSON
+        Schema first; the internal-only ``decimal`` and ``claim`` types never
+        leave the process.  Internal validation is unchanged because the
+        registry still validates against :attr:`input_schema`.
+        """
+        exported = export_tool_schema(self.input_schema, tool=self.name)
+        validate_external_schema(exported, tool=self.name)
         return ToolDefinition(
             name=self.name,
             description=self.description,
-            input_schema=dict(self.input_schema),
+            input_schema=exported,
         )
 
     def to_manifest(self) -> dict[str, object]:
@@ -427,7 +441,7 @@ def _validate_value(tool: str, key: str, value: object, rule: Mapping[str, objec
     if kind == "claim":
         if not isinstance(value, Mapping):
             raise ToolArgumentError(f"{tool}.{key} must be a claim object")
-        forbidden = {"status", "verified", "verification", "verified_status", "trusted"}
+        forbidden = set(FORBIDDEN_CLAIM_FIELDS)
         if forbidden & set(value):
             raise ToolArgumentError(
                 f"{tool}.{key} must not supply a verification status; only the "

@@ -157,6 +157,11 @@ class ScenarioOutcome:
     commentary: tuple[str, ...] = ()
     narrative_suppressed: bool = False
     verification_authenticated: bool = False
+    #: Normalised, secret-free facts about the provider failure that ended the
+    #: run, when there was one.  ``None`` means no provider failure was
+    #: observed; an empty mapping is never produced, so "unknown" is never
+    #: silently reported as "healthy".
+    provider_diagnostics: Mapping[str, object] | None = None
 
     @property
     def submitted(self) -> int:
@@ -217,6 +222,9 @@ class ScenarioOutcome:
             "commentary": list(self.commentary),
             "narrative_suppressed": self.narrative_suppressed,
             "verification_authenticated": self.verification_authenticated,
+            "provider_diagnostics": (
+                None if self.provider_diagnostics is None else dict(self.provider_diagnostics)
+            ),
         }
 
 
@@ -272,6 +280,12 @@ def outcome_from_json(payload: Mapping[str, object]) -> ScenarioOutcome:
     )
     raw_duration = payload.get("duration_seconds")
     duration_seconds = float(raw_duration) if isinstance(raw_duration, (int, float, str)) else 0.0
+    raw_diagnostics = payload.get("provider_diagnostics")
+    diagnostics = (
+        {str(key): value for key, value in raw_diagnostics.items()}
+        if isinstance(raw_diagnostics, dict)
+        else None
+    )
     return ScenarioOutcome(
         scenario_id=str(payload.get("scenario_id", "")),
         stop_reason=str(payload.get("stop_reason", "")),
@@ -293,6 +307,7 @@ def outcome_from_json(payload: Mapping[str, object]) -> ScenarioOutcome:
         commentary=_text_tuple(payload.get("commentary")),
         narrative_suppressed=bool(payload.get("narrative_suppressed", False)),
         verification_authenticated=bool(payload.get("verification_authenticated", False)),
+        provider_diagnostics=diagnostics,
     )
 
 

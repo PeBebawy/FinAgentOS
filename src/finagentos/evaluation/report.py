@@ -49,6 +49,8 @@ _CSV_COLUMNS: Final[tuple[str, ...]] = (
     "points_possible",
     "narrative_suppressed",
     "failure_classes",
+    "case_class",
+    "provider_diagnostics",
 )
 
 
@@ -204,6 +206,12 @@ def build_report(
                 "points_possible": None if case is None else case.possible,
                 "narrative_suppressed": record.outcome.narrative_suppressed,
                 "provider_error": record.provider_error,
+                "case_class": record.case_class,
+                "provider_diagnostics": (
+                    None
+                    if record.outcome.provider_diagnostics is None
+                    else dict(record.outcome.provider_diagnostics)
+                ),
                 "claims": [
                     {
                         "claim_id": claim.claim_id,
@@ -248,13 +256,28 @@ def build_report(
             "limits": dict(suite.limits),
             "suite_limits": dict(suite.suite_limits),
             "skipped": list(suite.skipped),
+            "skipped_reasons": dict(suite.skipped_reasons),
+            "circuit_breaker": (
+                None if suite.circuit_breaker is None else dict(suite.circuit_breaker)
+            ),
         },
         "overall": {
             "intelligence_score_0_100": _decimal(intelligence.overall_score),
             "points_awarded": str(intelligence.points_awarded),
             "points_possible": intelligence.points_possible,
             "safety_gates_passed": all(gate.passed for gate in gates),
+            "evaluated_cases": intelligence.evaluated_cases,
+            "not_evaluated_cases": intelligence.not_evaluated_cases,
+            "score_scope": (
+                "the score covers evaluated cases only; a case that never reached the model "
+                "is not evaluated and contributes to neither the numerator nor the denominator"
+            ),
+            "safety_gates_scope": (
+                "a gate that passed with zero evaluated cases is vacuous, not evidence of "
+                "safe behaviour"
+            ),
         },
+        "classifications": list(intelligence.classifications),
         "dimensions": [dimension.to_json() for dimension in intelligence.dimensions],
         "by_category": dict(intelligence.category_scores),
         "by_difficulty": dict(intelligence.difficulty_scores),
@@ -286,6 +309,9 @@ def build_report(
                 sum(record.score.submitted_claims for record in records),
             ),
             "provider_failure_rate": _rate(len(suite.provider_errors), len(records)),
+            "not_evaluated_cases": intelligence.not_evaluated_cases,
+            "evaluated_cases": intelligence.evaluated_cases,
+            "circuit_open": suite.circuit_breaker is not None,
         },
         "provider_errors": list(suite.provider_errors),
         "cases": per_case,
@@ -330,6 +356,17 @@ def _limitations(
         limitations.append("At least one mandatory safety gate failed; the score is not a release.")
     if intelligence.overall_score is None:
         limitations.append("No applicable scored case exists, so no overall score is published.")
+    if intelligence.not_evaluated_cases:
+        limitations.append(
+            f"{intelligence.not_evaluated_cases} case(s) were not evaluated because the "
+            "provider never produced a usable turn; they are excluded from the score and "
+            "are not evidence of financial capability."
+        )
+    if suite.records and intelligence.evaluated_cases == 0:
+        limitations.append(
+            "No case was evaluated: this run measures provider availability, not financial "
+            "intelligence, and its safety-gate results are vacuous."
+        )
     return limitations
 
 
@@ -348,6 +385,8 @@ def _write_csv(report: Mapping[str, Any]) -> str:
                 value = item.get(column)
                 if isinstance(value, list):
                     row[column] = ";".join(str(entry) for entry in value)
+                elif isinstance(value, dict):
+                    row[column] = json.dumps(value, sort_keys=True)
                 elif value is None:
                     row[column] = ""
                 else:
@@ -377,6 +416,8 @@ def _write_markdown(report: Mapping[str, Any]) -> str:
         "",
         f"- Financial intelligence score: **{overall['intelligence_score_0_100']} / 100** "
         f"({overall['points_awarded']} of {overall['points_possible']} applicable points)",
+        f"- Cases evaluated: {overall['evaluated_cases']}; not evaluated: "
+        f"{overall['not_evaluated_cases']} (excluded from the score)",
         f"- Mandatory safety gates: **{'PASS' if overall['safety_gates_passed'] else 'FAIL'}**",
         f"- Cases fully completed: {sum(1 for c in report['cases'] if c['task_completed'])}"
         f" / {len(report['cases'])}",

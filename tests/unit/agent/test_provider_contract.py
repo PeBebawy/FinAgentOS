@@ -105,7 +105,12 @@ def _tool(name: str = "get_pnl") -> ToolDefinition:
     return ToolDefinition(
         name=name,
         description="read-only test tool",
-        input_schema={"type": "object", "properties": {}, "required": []},
+        input_schema={
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
     )
 
 

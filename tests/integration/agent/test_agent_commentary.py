@@ -167,7 +167,7 @@ def test_decomposition_commentary_keeps_the_causal_limit() -> None:
     )
     statements = build_financial_commentary(facts)
     assert any("rate effect on Subscription revenue was EUR 1,100.00" in s for s in statements)
-    assert any("not proven causes" in s for s in statements)
+    assert any("not a proven cause" in s for s in statements)
 
 
 def test_two_verified_period_actuals_may_say_unchanged_without_a_new_number() -> None:

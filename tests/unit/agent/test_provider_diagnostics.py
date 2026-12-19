@@ -77,7 +77,12 @@ def _request(*, tools: bool = False) -> ProviderRequest:
     definition = ToolDefinition(
         name="get_pnl",
         description="read-only test tool",
-        input_schema={"type": "object", "properties": {}, "required": []},
+        input_schema={
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
     )
     return ProviderRequest(
         model="test-model",
