@@ -9,7 +9,10 @@ All notable changes to FinAgentOS. Versions follow semantic versioning.
 - Align Python and frontend version metadata at `1.0.1`.
 - Clarify historical release evidence and generalize owner-specific installation paths.
 - No financial or agent logic, verifier rules, runtime dependencies, or UI
-  functionality changed. New package validation and publication are pending.
+  functionality changed. The owner completed regression validation and built both
+  distributions; v1.0.1 is published. The static demo build and GitHub Pages
+  deployment succeeded. A fresh clean installation of the v1.0.1 wheel has
+  not been reported.
 - The original `v1.0.0` tag and release are preserved.
 
 ## 1.0.0 — validated release (version promotion)
