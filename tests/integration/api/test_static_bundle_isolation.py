@@ -49,7 +49,12 @@ def test_the_bundle_is_a_static_shell() -> None:
 
 
 def test_no_script_references_a_backend_provider_or_credential() -> None:
-    for path in sorted((DIST / "assets").glob("*.js")) + sorted((DIST / "assets").glob("*.css")):
+    scripts = sorted((DIST / "assets").glob("*.js"))
+    assert scripts, "the demo JavaScript bundle is missing"
+    assert any("data/demo-fixture.json" in _text(path) for path in scripts), (
+        "the static fixture loader was not included in the bundle"
+    )
+    for path in scripts + sorted((DIST / "assets").glob("*.css")):
         text = _text(path)
         for marker in FORBIDDEN:
             assert marker not in text, f"{path.name} references {marker!r}"
