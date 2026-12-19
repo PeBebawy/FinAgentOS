@@ -1,23 +1,17 @@
 # Installation and startup
 
-Status of this document: **version `1.0.0`, promoted from the owner-validated
-release candidate `1.0.0-rc.1` by a version-and-documentation change only.** The
-wheel build and the clean installation below were executed by the owner against
-the RC1 tree and wheel; their results are recorded here and labelled RC1. A step
-whose result was not supplied is marked **NOT VERIFIED**; it is not reported as
-passed.
+Status: **version `1.0.1`, MIT-licensed source**. Installation and packaging
+commands are applicable to this version. The recorded RC1 and 1.0.0 results are
+historical; a new 1.0.1 build and clean installation are pending validation.
 
-Version coherence, checked in this tree: `pyproject.toml`,
-`finagentos.__version__`, `web/package.json` and `web/package-lock.json` all
-report `1.0.0`, no `1.0.0rc1` marker remains in package metadata, and
-`finagentos version` prints `FinAgentOS 1.0.0`.
+The Python and frontend package metadata specify `1.0.1`. After installing a
+matching distribution, `finagentos version` should report `FinAgentOS 1.0.1`.
 
 ## Interpreter and platform
 
 - Python **3.11** is the project interpreter (`>=3.11,<3.13`).
-- On the owner's Windows machine it lives at
-  `C:\Users\pebeb\AppData\Local\Programs\Python\Python311\python.exe` and the
-  project venv at `C:\FinAgentOS\.venv`.
+- On Windows, locate Python with `py -3.11` and create the project-local
+  virtual environment in `.venv`. Use your own repository path.
 - The `python` on PATH may resolve to a newer version. Always use the venv
   interpreter (`.\.venv\Scripts\python.exe`).
 - Node 18+ is required only to build the browser UI or the static demo.
@@ -104,11 +98,9 @@ The wheel contains the prebuilt browser UI under `finagentos/ui/dist/**`. The
 digest above belongs to that tested RC1 wheel; any source or UI change produces a
 different digest, so re-record it for a rebuilt artefact.
 
-**This is RC1 evidence, preserved unchanged.** A `1.0.0` build has **not** been
-run: no `finagentos-1.0.0-*.whl` was produced and no `1.0.0` digest is recorded.
-Rebuilding after the version-only promotion changes both the artefact names and
-their digests; record the new values when the owner performs the build, and do not
-present the RC1 digest as a `1.0.0` checksum.
+**This is historical RC1 evidence.** The owner subsequently built and
+clean-installed 1.0.0 and published its GitHub release. For new 1.0.1 packages,
+record fresh digests; neither the RC1 digest nor a 1.0.0 digest identifies them.
 
 The offline engineering session that preceded this validation could not build a
 wheel because `build`/`wheel` were absent from its environment; it built only
@@ -169,9 +161,9 @@ Reproduce the smoke check with:
 For a strictly offline clean install, `pip install --no-index --find-links
 <cached-wheel-dir> "dist\finagentos-1.0.0rc1-py3-none-any.whl[api]"`.
 
-For a promoted `1.0.0` build, substitute `finagentos-1.0.0-py3-none-any.whl`; the
-commands and checks are otherwise unchanged. Installing and smoke-testing a
-`1.0.0` wheel has **not** been run and is not recorded here.
+For a new `1.0.1` build, substitute `finagentos-1.0.1-py3-none-any.whl`; the
+commands and checks are otherwise unchanged. The owner must validate the new
+wheel before its publication.
 
 ## What the package contains
 
