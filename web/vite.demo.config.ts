@@ -18,6 +18,11 @@ const base = process.env.FAOS_DEMO_BASE ?? "/";
 export default defineConfig({
   plugins: [react()],
   base,
+  // The demo configuration must work from a clean checkout, without an
+  // ignored .env.demo file or a developer's shell environment.
+  define: {
+    "import.meta.env.VITE_FAOS_DEMO": JSON.stringify("1"),
+  },
   build: {
     outDir: "../demo_site/dist",
     // Generated fixture data lives under demo_site/dist/data and is produced by
