@@ -29,7 +29,7 @@ from finagentos.agent.commentary import (
 )
 from finagentos.agent.coverage import CoverageReport
 from finagentos.agent.errors import StopReason
-from finagentos.agent.response_types import VerifiedFact
+from finagentos.agent.response_types import MODEL_RESPONSE_KINDS, AnswerKind, VerifiedFact
 from finagentos.agent.types import ToolResult
 from finagentos.domain.canonical import canonical_decimal
 from finagentos.verify.claims import ClaimType, FinancialClaim, NarrativeClaim, UnitKind
@@ -40,6 +40,7 @@ __all__ = [
     "SafeResponse",
     "VerifiedFact",
     "build_safe_response",
+    "classify_answer",
     "render_verified_fact",
 ]
 
@@ -92,6 +93,7 @@ class SafeResponse:
     verification: VerificationResult | None
     coverage: CoverageReport | None = None
     financial_commentary: tuple[str, ...] = ()
+    answer_kind: AnswerKind = AnswerKind.ANSWER
 
     @property
     def verified_count(self) -> int:
@@ -156,6 +158,7 @@ class SafeResponse:
             "financially_answered": self.financially_answered,
             "financially_complete": self.financially_complete,
             "answer_status": self.answer_status,
+            "answer_kind": self.answer_kind.value,
             "summary": self.summary,
             "verified_facts": [fact.to_json() for fact in self.verified_facts],
             "unsupported_claims": [view.to_json() for view in self.unsupported_claims],
@@ -200,6 +203,7 @@ def build_safe_response(
     coverage: CoverageReport | None = None,
     narratives: tuple[NarrativeClaim, ...] = (),
     question_text: str = "",
+    model_response_kind: str = "answer",
 ) -> SafeResponse:
     """Assemble the final answer from verified verdicts and tool output.
 
@@ -207,6 +211,11 @@ def build_safe_response(
     only in the non-fact sections, never in ``verified_facts``.
     ``narratives`` are explicitly labelled interpretations, hypotheses and
     recommendations; they are never verified and never rendered as facts.
+
+    ``model_response_kind`` is the optional kind the model asked for.  It is
+    advisory: :func:`classify_answer` combines it with the deterministic stop
+    reason, the sealed verdicts and the coverage verdict, and a failure never
+    becomes a success because a model said so.
     """
     facts: list[VerifiedFact] = []
     unsupported: list[ClaimView] = []
@@ -310,6 +319,72 @@ def build_safe_response(
         verification=verification,
         coverage=coverage,
         financial_commentary=commentary,
+        answer_kind=classify_answer(
+            status=status,
+            verified_count=len(facts),
+            coverage=coverage,
+            model_response_kind=model_response_kind,
+            claims_submitted=len(claims),
+        ),
+    )
+
+
+def classify_answer(
+    *,
+    status: StopReason,
+    verified_count: int,
+    coverage: CoverageReport | None,
+    model_response_kind: str = "answer",
+    claims_submitted: int = 0,
+) -> AnswerKind:
+    """Return the conservative, typed outcome of one run.
+
+    Safety always outranks completion:
+
+    * an exhausted budget is ``RESOURCE_EXHAUSTED`` and a provider failure is
+      ``PROVIDER_FAILURE``, even if a few facts happened to verify first;
+    * a clarification or unsupported request is honoured only when the run is
+      otherwise ``COMPLETED`` and no financial fact was verified — a model can
+      never downgrade a verified answer to hide missing coverage, and a
+      failure can never be relabelled as a clarification;
+    * a completed run with a fully covered recognised question is ``ANSWER``,
+      with partial coverage ``PARTIAL_ANSWER``;
+    * a completed run with no verified fact and no recognised coverage keeps
+      the model's advisory kind when it is a legitimate non-answer, otherwise
+      it is ``UNAVAILABLE_VALUE`` (never a financial success).
+    """
+    if status is StopReason.BUDGET_EXHAUSTED:
+        return AnswerKind.RESOURCE_EXHAUSTED
+    if status is StopReason.PROVIDER_ERROR or status is StopReason.PROVIDER_TIMEOUT:
+        return AnswerKind.PROVIDER_FAILURE
+    if status is StopReason.CANCELLED:
+        return AnswerKind.PARTIAL_ANSWER if verified_count else AnswerKind.UNAVAILABLE_VALUE
+    if status is not StopReason.COMPLETED:
+        return AnswerKind.PARTIAL_ANSWER if verified_count else AnswerKind.UNAVAILABLE_VALUE
+
+    advisory = MODEL_RESPONSE_KINDS.get(model_response_kind, AnswerKind.ANSWER)
+    if (
+        verified_count == 0
+        and claims_submitted == 0
+        and advisory
+        in {
+            AnswerKind.CLARIFICATION_REQUIRED,
+            AnswerKind.UNSUPPORTED_REQUEST,
+            AnswerKind.UNAVAILABLE_VALUE,
+        }
+    ):
+        return advisory
+    if coverage is not None and coverage.complete:
+        return AnswerKind.ANSWER
+    if verified_count:
+        return AnswerKind.PARTIAL_ANSWER
+    if claims_submitted:
+        # Claims were proposed but none survived the independent verifier.
+        return AnswerKind.UNAVAILABLE_VALUE
+    return (
+        AnswerKind.PARTIAL_ANSWER
+        if advisory is AnswerKind.PARTIAL_ANSWER
+        else (AnswerKind.UNAVAILABLE_VALUE)
     )
 
 

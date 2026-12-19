@@ -37,6 +37,7 @@ class ProviderAttemptTrace:
     request_digest: str
     error_code: str | None = None
     error_kind: str | None = None
+    error_detail: str | None = None
     http_status: int | None = None
     retryable: bool | None = None
     transport_invoked: bool = False
@@ -55,6 +56,7 @@ class ProviderAttemptTrace:
             "request_digest": self.request_digest,
             "error_code": self.error_code,
             "error_kind": self.error_kind,
+            "error_detail": self.error_detail,
             "http_status": self.http_status,
             "retryable": self.retryable,
             "transport_invoked": self.transport_invoked,

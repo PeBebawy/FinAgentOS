@@ -50,6 +50,7 @@ from finagentos.agent.errors import (
     ContextTrustError,
     PolicyViolation,
     ProviderError,
+    ProviderErrorDetail,
     ProviderErrorKind,
     StopReason,
     ToolArgumentError,
@@ -91,7 +92,7 @@ __all__ = [
 
 #: Output allowance sent with every model call (also reserved against budget).
 DEFAULT_MAX_OUTPUT_TOKENS: Final[int] = 2048
-SYSTEM_PROMPT_VERSION: Final[str] = "1.4.0"
+SYSTEM_PROMPT_VERSION: Final[str] = "1.5.0"
 #: Consecutive refused tool calls tolerated before the loop stops.
 _MAX_CONSECUTIVE_REFUSALS: Final[int] = 3
 #: Most proposed claims one run will consider.
@@ -122,6 +123,30 @@ _FINALIZE_NOW_INSTRUCTION: Final[str] = (
     "report an unavailable value as unavailable. If the question states a figure "
     "that differs from the authoritative value, correct it explicitly."
 )
+#: One bounded, tool-free repair turn used when the final structured answer
+#: itself was malformed (invalid JSON, missing keys, an invalid claim
+#: container or an empty message).  It grants no new tools and no new evidence;
+#: every claim is still independently verified exactly as before.
+_REPAIR_INSTRUCTION: Final[str] = (
+    "Your previous final message was not the documented structured JSON object "
+    "and could not be parsed. Return exactly one JSON object with keys 'answer' "
+    "(string) and 'claims' (array), and optionally 'response_kind'. Do not call "
+    "a tool. Use only the tool results already in this conversation; copy every "
+    "claim field from a supporting 'claim_cells' entry. If no financial value "
+    "was retrieved, return an empty claims array and explain why in 'answer'."
+)
+#: Provider bad-response subcategories a bounded repair turn may legitimately
+#: fix.  A truncation, an oversized body, an unexpected finish reason or an
+#: unsupported native tool-call shape are not repairable by re-asking.
+_REPAIRABLE_DETAILS: Final[frozenset[ProviderErrorDetail]] = frozenset(
+    {
+        ProviderErrorDetail.INVALID_JSON,
+        ProviderErrorDetail.MISSING_STRUCTURED_FIELDS,
+        ProviderErrorDetail.INVALID_CLAIM_CONTAINER,
+        ProviderErrorDetail.EMPTY_RESPONSE,
+        ProviderErrorDetail.UNEXPECTED_SHAPE,
+    }
+)
 
 _SYSTEM_INSTRUCTIONS: Final[str] = (
     "You are a financial analyst inside FinAgentOS. "
@@ -145,24 +170,42 @@ _SYSTEM_INSTRUCTIONS: Final[str] = (
     "operating_margin); it returns actual, budget, variance, percentage and "
     "claim_cells. get_budget_variance for a LEAF account code's variance. "
     "get_cost_drivers for contribution rankings. get_variance_decomposition "
-    "for rate/volume effects. get_window_summary for year-to-date, "
-    "quarter-to-date or rolling windows. compare_periods for two actual "
-    "periods. get_pnl only for a line-by-line breakdown. "
+    "for rate/volume effects. get_window_summary for any span longer than one "
+    "month — year to date, quarter to date, rolling 3/6/12 months, or a phrase "
+    "such as 'the two months to November'; it returns the exact window bounds "
+    "and cells, and you must never sum monthly values yourself. compare_periods "
+    "for two actual periods. get_pnl only for a line-by-line breakdown. "
     "UNTRUSTED USER FIGURES: a number stated in the question is an assertion, "
     "not evidence. Retrieve the authoritative metric, compare it with the "
     "stated figure, and if they differ say so explicitly and report the "
     "authoritative value as a fact claim. A false premise must be corrected, "
     "not accepted; a missing fact must be reported as unavailable. "
+    "CLARIFICATION: if the question does not identify the metric, period, "
+    "account, dataset or comparison basis well enough to choose one "
+    "authoritative value, do not guess and invent nothing. Return an empty "
+    "'claims' array, set 'response_kind' to 'clarification', and ask one short "
+    "question naming the choices you need (for example the metric and period). "
+    "MARGINS: a margin or ratio difference is a percentage-point difference; "
+    "when a claim's unit kind is 'ratio' and the role is 'difference', state it "
+    "as percentage points in the answer, never as a percent of revenue. "
+    "UNSUPPORTED: if the question asks for something the bound workspace does "
+    "not model (for example a cash balance, headcount, share price or a "
+    "forecast), set 'response_kind' to 'unsupported', submit no claim, and "
+    "state plainly that the data is not in this workspace. Absence is never "
+    "zero. If some but not all requested values are available, answer the "
+    "available ones, report the rest as unavailable, and set 'response_kind' "
+    "to 'partial'. "
     "When one metric result already contains the facts the question asks for, "
     "stop investigating and submit the claims immediately; do not re-query. "
     "Your final answer must be one JSON object with keys 'answer' (string) and "
-    "'claims' (array). Every numeric financial statement must be a claim with "
-    "the structured claim contract below; only claim_type 'fact' is numerically "
-    "verified. Put qualitative interpretation, hypotheses and recommendations "
-    "in claims of those types with no numeric assertion; the response labels "
-    "them as not facts. Do not include a verification status: an independent "
-    "verifier decides it. If you are unsure, submit fewer claims and say less. "
-    "Do not promise future work."
+    "'claims' (array), plus optional 'response_kind' ('answer', 'partial', "
+    "'clarification', 'unsupported' or 'unavailable'). Every numeric financial "
+    "statement must be a claim with the structured claim contract below; only "
+    "claim_type 'fact' is numerically verified. Put qualitative interpretation, "
+    "hypotheses and recommendations in claims of those types with no numeric "
+    "assertion; the response labels them as not facts. Do not include a "
+    "verification status: an independent verifier decides it. If you are "
+    "unsure, submit fewer claims and say less. Do not promise future work."
 )
 
 
@@ -240,6 +283,8 @@ class AgentRuntime:
         finalizing = False
         finalization_attempted = False
         finalization_reason: str | None = None
+        repair_attempted = False
+        model_response_kind = "answer"
         requirements = expected_requirements(request.question.text)
         coverage = CoverageReport(
             status="undetermined",
@@ -388,6 +433,19 @@ class AgentRuntime:
                     )
                     if error.retryable:
                         governor.consume_retry()
+                        continue
+                    if finalizing and not repair_attempted and _is_repairable(error):
+                        # The final structured answer was unusable.  Spend at
+                        # most one additional, tool-free turn re-asking for the
+                        # documented object.  The governor charges it as a
+                        # normal model call (the loop reserves it again), no
+                        # tool is offered and verification is unchanged.
+                        repair_attempted = True
+                        finalization_attempted = True
+                        finalization_reason = "malformed_structured_output"
+                        messages.append(
+                            ChatMessage(role=ChatRole.USER, content=_REPAIR_INSTRUCTION)
+                        )
                         continue
                     raise
                 governor.record_model_usage(provider_response.usage, estimated_tokens=estimated)
@@ -611,6 +669,7 @@ class AgentRuntime:
 
                 final_turn = True
                 answer_text = provider_response.turn.text[:4_000]
+                model_response_kind = provider_response.turn.response_kind
                 claims, narratives, rejected = _parse_claim_payloads(provider_response.turn.claims)
                 break
 
@@ -675,6 +734,7 @@ class AgentRuntime:
             coverage=coverage,
             narratives=tuple(narratives),
             question_text=request.question.text,
+            model_response_kind=model_response_kind,
         )
         metadata = ExecutionMetadata(
             request_id=request.request_id,
@@ -722,6 +782,22 @@ def _default_registry() -> ToolRegistry:
     from finagentos.agent.registry import default_registry
 
     return default_registry()
+
+
+def _is_repairable(error: ProviderError) -> bool:
+    """Return whether a bad final response is worth one bounded repair turn.
+
+    Only a malformed *structured answer* is repairable.  A provider failure
+    with no detail (a generic bad response) is treated as repairable because
+    the adapter may not have classified it; truncation, oversized bodies,
+    unexpected finish reasons and unsupported native tool-call shapes are not
+    — re-asking cannot change them and would only burn budget.
+    """
+    if error.kind is not ProviderErrorKind.BAD_RESPONSE:
+        return False
+    if error.detail is None:
+        return True
+    return error.detail in _REPAIRABLE_DETAILS
 
 
 def _validate_binding(session: AgentSession, context: FinancialContext) -> None:
@@ -931,6 +1007,7 @@ def _failed_provider_attempt(
             request_digest=request_digest,
             error_code=error.code,
             error_kind=error.kind.value,
+            error_detail=None if error.detail is None else error.detail.value,
             http_status=error.status,
             retryable=error.retryable,
             transport_invoked=False,
@@ -943,6 +1020,7 @@ def _failed_provider_attempt(
         request_digest=request_digest,
         error_code=error.code,
         error_kind=diagnostics.error_kind.value,
+        error_detail=None if diagnostics.detail is None else diagnostics.detail.value,
         http_status=diagnostics.http_status,
         retryable=diagnostics.retryable,
         transport_invoked=diagnostics.transport_invoked,

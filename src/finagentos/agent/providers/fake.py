@@ -68,12 +68,17 @@ def text_answer(
     *,
     model_id: str = "fake-model",
     usage: TokenUsage | None = _DEFAULT_USAGE,
+    response_kind: str = "answer",
 ) -> ProviderResponse:
     """Build a response carrying the documented structured final answer."""
+    body: dict[str, object] = {"answer": answer, "claims": list(claims)}
+    if response_kind != "answer":
+        body["response_kind"] = response_kind
     turn = AssistantTurn(
-        content=canonical_json({"answer": answer, "claims": list(claims)}),
+        content=canonical_json(body),
         text=answer,
         claims=tuple(dict(claim) for claim in claims),
+        response_kind=response_kind,
     )
     return make_response(turn, model_id=model_id, usage=usage)
 

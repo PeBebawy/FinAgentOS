@@ -1404,6 +1404,36 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_nordvik_workspace(args: argparse.Namespace) -> int:
+    """Create the independent Nordvik acceptance workspace."""
+    from finagentos.evaluation import nordvik
+
+    root = Path(args.path).expanduser()
+    result = nordvik.build_workspace(root, now=args.now)
+    data = {
+        "workspace": str(result.workspace),
+        "snapshot_id": result.snapshot_id,
+        "state_digest": result.state_digest,
+        "dataset": "evaluation/dataset/v2/nordvik-2027-06.json",
+        "currency": nordvik.CURRENCY.code,
+        "period": nordvik.PERIOD,
+        "cases": 20,
+    }
+    _emit(
+        args,
+        "nordvik-workspace",
+        data,
+        [
+            f"Nordvik workspace: {result.workspace}",
+            f"Snapshot: {result.snapshot_id}",
+            f"Digest: {result.state_digest}",
+            f"Currency {nordvik.CURRENCY.code} · period {nordvik.PERIOD} · 20 acceptance cases",
+            "This workspace is synthetic and offline; it is not a second Northwind answer key.",
+        ],
+    )
+    return 0
+
+
 def _cmd_agent_demo(args: argparse.Namespace) -> int:
     """Run the deterministic offline agent demonstration."""
     result = run_agent_demo(Path(args.path), now=args.now)
@@ -1825,6 +1855,7 @@ def _cmd_agent_live(args: argparse.Namespace) -> int:
         "financially_answered": run.response.financially_answered,
         "financially_complete": run.response.financially_complete,
         "answer_status": run.response.answer_status,
+        "answer_kind": run.response.answer_kind.value,
         "response": run.response.to_json(),
         "budget": budget,
         "provider_attempts": attempts,
@@ -1836,6 +1867,7 @@ def _cmd_agent_live(args: argparse.Namespace) -> int:
         f"Model: {settings.model}",
         f"Request: {request_id} | run: {run.audit.run_id}",
         f"Stop reason: {run.response.status.value}",
+        f"Answer kind: {run.response.answer_kind.value}",
         "Financial answer: "
         + (
             f"answered ({len(run.response.verified_facts)} verified fact"
@@ -2265,6 +2297,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser("demo", help="run the deterministic synthetic demo", parents=[common])
     demo.set_defaults(handler=_cmd_demo)
+
+    nordvik_workspace = sub.add_parser(
+        "nordvik-workspace",
+        help="create the second synthetic (Nordvik) acceptance workspace",
+        parents=[common],
+    )
+    nordvik_workspace.add_argument(
+        "--path",
+        default="artifacts/nordvik-workspace",
+        help="workspace directory (created if absent)",
+    )
+    nordvik_workspace.set_defaults(handler=_cmd_nordvik_workspace)
 
     agent_demo = sub.add_parser(
         "agent-demo", help="run the offline simulated agent demonstration", parents=[common]

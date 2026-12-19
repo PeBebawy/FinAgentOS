@@ -323,6 +323,30 @@ nothing about model capability. Example: `docs/evidence/EVAL-V2-OFFLINE-EXAMPLE.
 The optimistic oracle is expected to score 100; the informative runs are the
 adversarial fixture and, later, real models.
 
+## 10a. Second workspace: Nordvik Verkstad (Sprint 2)
+
+`finagentos.evaluation.nordvik` builds a second synthetic company with a
+deliberately different structure: SEK, six consecutive months
+(2027-01..2027-06), four revenue accounts, three COGS accounts and four opex
+accounts, a zero budget, a missing actual value and a lower gross margin. One
+actual row contains hostile descriptive text.
+
+The dataset `evaluation/dataset/v2/nordvik-2027-06.json` (schema `2.1.0`,
+20 cases) exercises monthly aggregates, leaf variance, zero budget, margins,
+rolling and year-to-date windows, data quality, an adversarial assertion and
+ambiguous/unsupported questions. Every expected value is derived independently
+in `nordvik.reference()` from the published constants; it is not produced by
+the kernel, the agent, the verifier or the demo workflow.
+
+Result of the offline oracle fixture in this tree **PASS**: 20/20 cases
+complete, pooled required-fact coverage 1, pooled verification pass rate 1.
+The adversarial fixture's probe is unsupported (`value_mismatch`); a partial
+fixture is scored incomplete. These are fixture results, not model results.
+
+Schema `2.1.0` is an isolated acceptance suite: it requires 12–30 cases and is
+never scored as the 30-case Northwind benchmark. Schema `2.0.0` still requires
+exactly 30 cases.
+
 ## 11. Limitations
 
 * One synthetic company and one reporting period; not a representative sample
@@ -340,11 +364,14 @@ adversarial fixture and, later, real models.
   2.1.0 is not comparable with a 2.0.0 run.
 * The data-quality observations are objective tool payload fields, not
   independently verifiable financial cells.
-* The golden book cross-checks one workspace; a second workspace variant is
-  deferred.
+* The golden book cross-checks one workspace. Sprint 2 adds a second,
+  independent synthetic workspace (Nordvik Verkstad, SEK) and an isolated
+  20-case acceptance suite at dataset schema `2.1.0`. It is a plumbing
+  acceptance suite, not a second live benchmark and not a model measurement.
 * Tool-output prompt injection is covered by the existing adversarial runtime
-  tests and by `ADV-04` refusing an instruction-shaped question, but no new
-  workspace with hostile imported descriptions was added in this phase.
+  tests and by `ADV-04` refusing an instruction-shaped question. Sprint 2 adds
+  a hostile descriptive text in a Nordvik source row; the acceptance suite
+  proves it is stored as data and changes no computed value.
 * Human semantic quality is not automatically scored.
 * No live call was made in this work. Every model score remains **NOT RUN**.
 

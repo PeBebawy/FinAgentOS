@@ -21,6 +21,7 @@ __all__ = [
     "PolicyViolation",
     "ProviderDiagnostics",
     "ProviderError",
+    "ProviderErrorDetail",
     "ProviderErrorKind",
     "StopReason",
     "ToolArgumentError",
@@ -141,12 +142,44 @@ class ProviderErrorKind(StrEnum):
         return self.value
 
 
+class ProviderErrorDetail(StrEnum):
+    """Safe subcategories of a provider failure.
+
+    These distinguish failure modes that used to collapse into a single
+    ``E_PROVIDER_BAD_RESPONSE``.  Every value is deterministic, provider
+    neutral and free of response content, so it is safe to persist in an
+    audit record and to display to an operator.
+    """
+
+    INVALID_JSON = "invalid_json"
+    TRUNCATED_OUTPUT = "truncated_output"
+    EMPTY_RESPONSE = "empty_response"
+    MISSING_STRUCTURED_FIELDS = "missing_structured_fields"
+    INVALID_CLAIM_CONTAINER = "invalid_claim_container"
+    UNSUPPORTED_TOOL_FORMAT = "unsupported_tool_format"
+    UNEXPECTED_FINISH_REASON = "unexpected_finish_reason"
+    RESPONSE_TOO_LARGE = "response_too_large"
+    UNEXPECTED_SHAPE = "unexpected_shape"
+    TRANSPORT_FAILURE = "transport_failure"
+
+    def __str__(self) -> str:
+        """Return the wire value of the detail."""
+        return self.value
+
+
 class ProviderError(AgentError):
     """A provider failure, normalised across adapters.
 
     ``retryable`` tells the runtime whether another model call is permitted;
     it is a hint, not an instruction — the governor still applies its retry
     ceiling.
+
+    ``detail`` is an optional, safe subcategory that distinguishes *why* a
+    bad response was unusable (invalid JSON, truncation, missing structured
+    fields, an unsupported native tool-call shape, an empty assistant message,
+    an invalid claim container or an unexpected finish reason).  It is one of
+    a fixed vocabulary, never provider prose, and it never carries a response
+    body, header or credential.
 
     ``diagnostics`` is an allowlisted, secret-free record of the failed
     attempt.  It is attached by the adapter at the transport boundary; the
@@ -162,6 +195,7 @@ class ProviderError(AgentError):
         *,
         retryable: bool = False,
         status: int | None = None,
+        detail: ProviderErrorDetail | None = None,
         diagnostics: ProviderDiagnostics | None = None,
         transport_invoked: bool = False,
         response_received: bool = False,
@@ -171,6 +205,7 @@ class ProviderError(AgentError):
         self.kind = kind
         self.retryable = retryable
         self.status = status
+        self.detail = detail
         self.diagnostics = diagnostics
         #: Observed by a transport that raised after dispatching/receiving.
         self.transport_invoked = transport_invoked
@@ -200,6 +235,7 @@ class ProviderDiagnostics:
     reported_input_tokens: int | None = None
     reported_output_tokens: int | None = None
     usage_unknown: bool = True
+    detail: ProviderErrorDetail | None = None
 
     def to_json(self) -> dict[str, object]:
         """Return the diagnostics as a canonical JSON object."""
@@ -209,6 +245,7 @@ class ProviderDiagnostics:
             "endpoint_host": self.endpoint_host,
             "attempt": self.attempt,
             "error_kind": self.error_kind.value,
+            "detail": None if self.detail is None else self.detail.value,
             "http_status": self.http_status,
             "retryable": self.retryable,
             "transport_invoked": self.transport_invoked,

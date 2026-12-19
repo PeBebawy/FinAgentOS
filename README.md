@@ -1,21 +1,22 @@
 # FinAgentOS
 
-**Status: v0.2 development — deterministic financial core, bounded agent
-runtime, local HTTP API and browser workspace.**
+**Release candidate `1.0.0-rc.1` — deterministic financial analysis with an
+independently verified AI analyst. Local-first, offline-capable, synthetic demo
+data only.**
 
-FinAgentOS imports financial data, computes exact P&L, variance, margin,
-contribution and driver results in a deterministic kernel, independently
-verifies structured claims against those results, runs a bounded read-only
-agent, and provides a locally hosted React workspace and management reports.
-The kernel is the only producer of financial values and the independent
-verifier is the only source of a `verified` status.
+FinAgentOS is a local FP&A workspace. It imports actuals and budgets, computes
+exact P&L, variance, margin, contribution and driver results in one
+deterministic kernel, lets a bounded read-only AI analyst retrieve those values
+through typed tools, and independently verifies every numeric statement before
+it reaches a reader. The kernel is the only producer of financial numbers; the
+independent verifier is the only source of a `verified` status.
 
-See `docs/ARCHITECTURE.md` for the technical design, `docs/PRD.md` for the
-product requirements, `docs/AGENT.md` for the agent runtime,
-`docs/B11-B12-API-UI.md` for the local API/UI and `docs/RELEASE-READINESS.md`
-for the v0.1 acceptance matrix and known limitations.
+The project is a portfolio-grade reference implementation, not a certified
+financial product. It is designed for analysts, engineers and reviewers who want
+to see how a finance-grade agent can be bounded and audited, and for evaluators
+who want a reproducible benchmark instead of a demo of model prose.
 
-## What v0.1 does
+## What it does
 
 - Creates a local SQLite workspace with a versioned chart of accounts and a
   calendar-month horizon.
@@ -23,298 +24,318 @@ for the v0.1 acceptance matrix and known limitations.
   column mappings, deterministic row ids, source SHA-256 evidence and a
   data-quality report.
 - Computes an exact, articulating P&L: revenue − COGS = gross profit;
-  gross profit − opex = operating result.
-- Computes budget-vs-actual variance, favourability, margins and
-  percentage-point differences; a zero budget yields `n/a`, never `0 %`.
-- Ranks material contribution drivers with a signed "other" row and an
-  explicit rounding residual; decomposes supported lines into rate and
-  volume with an explicit unexplained variance.
+  gross profit − opex = operating result. All authoritative money is exact
+  decimal; no binary floating point is used for a financial value.
+- Computes budget-vs-actual variance, favourability and margins. A zero budget
+  yields an explicit `zero_budget` reason, never `0 %`.
+- Ranks material contribution drivers with a signed "other" row and a rounding
+  residual; decomposes supported lines into rate and volume with an explicit
+  unexplained variance; supports YTD, QTD and rolling 3/6/12-month windows.
 - Persists a digest-verified snapshot with cell values, comparison identity,
-  dimensions, source-row lineage and the selected datasets.
-- Verifies typed financial claims (value, metric, account, period, currency,
-  unit, comparison basis, direction and evidence) against a trusted fact
-  pack built from the persisted snapshot or the kernel.
-- Keeps an append-only claim ledger; a reviewer may annotate or reject a
-  claim but can never manufacture `verified`.
-- Generates one management report (HTML, Markdown and CSV) that renders
-  verified facts from the typed claim and kernel cell, preserves submitted
-  prose only as labelled unverified text, and escapes imported content.
-- Recomputes a persisted snapshot independently from its recorded inputs and
-  reports whether it matches, the inputs changed, the results were modified,
-  an artefact was invalid, or the model version is incompatible.
-- Ships a deterministic, entirely fictional demo company and ten
-  verification scenarios with expected outcomes.
+  dimensions and source-row lineage, and can independently recompute it.
+- Runs a bounded, read-only AI analyst with nine typed tools, strict call,
+  token, payload and wall-clock ceilings, and no write path.
+- Independently verifies typed financial claims (value, metric, account,
+  period, currency, unit, comparison basis, direction and evidence) against an
+  authenticated fact pack.
+- Keeps an append-only claim ledger and review history. A reviewer can
+  annotate or reject a claim; nobody can manufacture `verified`.
+- Generates HTML, Markdown and CSV management reports that render verified
+  facts from the typed claim and kernel cell and label everything else as
+  unverified.
+- Ships a deterministic fictional demo company, an offline agent
+  demonstration, a static public demo and a versioned evaluation framework.
 
-## What v0.1 does not do
+Not in scope: multi-currency/FX, cash-flow or balance-sheet modelling,
+forecasting beyond the documented driver baseline, cloud deployment, or
+regulatory compliance reporting.
 
-- No live AI integration: the agent runs with a scripted simulated provider
-  and a loopback/provider contract test server only.
-- No forecast, cash flow, scenario comparison, mix analysis or Excel
-  round-trip.
-- No multi-currency workspace and no FX revaluation.
-- No cloud dependency, telemetry or hosted service of any kind.
-- No public static demo site yet (B13).
+## Who it is for
 
-## Requirements
+- **FP&A and finance engineering** — a worked example of exact-decimal
+  variance analysis with traceable lineage.
+- **AI engineering and evaluation** — a bounded tool-using agent whose numeric
+  output is machine-checked, plus a reproducible benchmark and negative
+  controls.
+- **Reviewers and auditors** — an append-only, digest-bound record of what was
+  computed, what was claimed, and what was verified.
+- **Portfolio readers** — a complete, inspectable system rather than a slide.
 
-- Python **3.11** (the declared range is `>=3.11,<3.13`).
-- No service, database server, API key or network connection is required.
+## Install and launch
 
-## Install
+Requires **Python 3.11** (declared range `>=3.11,<3.13`) and, for the browser
+workspace, Node 18+. The Windows PowerShell sequence from a fresh checkout:
+
+```powershell
+cd C:\FinAgentOS
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".[api,dev]"
+.\.venv\Scripts\python.exe -m finagentos version
+```
+
+Run the local API and browser workspace:
+
+```powershell
+.\.venv\Scripts\python.exe -m finagentos ui --root finagentos-workspaces --port 8000
+# open http://127.0.0.1:8000
+```
 
 Linux/macOS:
 
 ```bash
 python3.11 -m venv .venv
-.venv/bin/python -m pip install -e ".[dev]"
+./.venv/bin/python -m pip install -e ".[api,dev]"
+./.venv/bin/python -m finagentos ui --root finagentos-workspaces --port 8000
 ```
 
-Windows PowerShell:
+The offline financial core installs without web dependencies
+(`pip install -e .`); the `api` extra adds FastAPI, uvicorn, pydantic,
+python-multipart and httpx. Full installation and packaging notes, including
+the release-candidate build and clean-venv verification, are in
+`docs/INSTALLATION.md`.
+
+## Run the synthetic demo
+
+Everything runs offline against fictional data.
 
 ```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m finagentos demo
+.\.venv\Scripts\python.exe -m finagentos agent-demo
 ```
 
-Use the project interpreter explicitly. If `python` on your PATH is a newer
-version, `py -3.11` or the venv interpreter avoids it.
+`demo` builds a fresh Northwind Analytics workspace in `finagentos-workspaces`,
+imports actuals and budget, computes and persists November 2026, verifies the
+demonstration claims, records a review, writes reports and recomputes the
+snapshot.
 
-To build and install a wheel (the build backend requires `setuptools>=77` and
-`wheel`; building in isolation may download them if they are not already
-available):
+`agent-demo` runs the question-to-verified-answer cycle with a deterministic
+scripted provider: no model, no network, no key.
 
-```bash
-python -m build
-python -m pip install dist/finagentos-0.1.0-py3-none-any.whl
-```
-
-The installed `finagentos` console script then runs outside the source
-repository; the synthetic demo writes everything into the workspace directory
-it is given.
-
-## Five-minute synthetic demo
-
-One command creates a fresh workspace, imports the fictional company, computes
-November 2026, verifies the demonstration claims, records one human
-annotation, exports all report formats and recomputes the result:
-
-```bash
-.venv/bin/python -m finagentos.cli demo --workspace ./finagentos-demo
-```
-
-On Windows use `.venv\Scripts\python.exe`. With the package installed, the
-console script is equivalent:
-
-```bash
-finagentos demo --workspace ./finagentos-demo
-```
-
-The command prints the snapshot id, digest, claim counts, recompute status and
-the generated report paths. Generated sources, reports and the database stay
-inside that workspace directory. The demo is deterministic: a second run in a
-fresh directory produces identical snapshot and report numbers.
-
-## Local browser workspace (v0.2)
-
-The API and React workspace are optional extras; the offline core still
-installs without them:
+Static public demo (offline, self-contained):
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev,api]"
-.\scripts\start_local.ps1          # serves http://127.0.0.1:8000/
+.\.venv\Scripts\python.exe scripts\build_demo.py
+# serve demo_site/dist with any static file server
 ```
 
-Then open <http://127.0.0.1:8000/> and choose **Initialize Northwind demo**.
-The server binds loopback only, enables no provider egress and requires a
-per-process token plus an authorised Origin for state-changing requests.
-Frontend source lives in `web/`; the built bundle is served from
-`src/finagentos/ui/dist/`. See `docs/B11-B12-API-UI.md` for the endpoint list,
-security model, demo walkthrough and acceptance matrix.
+`scripts/build_demo.py` removes stale output once, builds the Vite bundle and
+then generates the fixture, so a clean build always contains both. The bundle
+makes no external request and contains no credential.
 
-To change the UI:
+## How the financial calculations work
+
+The kernel (`finagentos.kernel`) is the single producer of financial values:
+
+- Amounts are persisted as integer minor units and converted to `Decimal` with
+  an explicit context. Ratios use a documented 28-digit context.
+- A derived subtotal is **missing**, not zero, unless all its leaf inputs have
+  rows on that side. Missing and zero are different results.
+- Variance is `actual − budget` (or `comparison`), with a favourability label
+  from the account sign rule and a percentage that is `None` with a reason when
+  the denominator is zero or negative.
+- A snapshot is content-addressed, digest-verified and recomputable from its
+  recorded inputs. The same inputs produce the same bytes.
+- Rounding happens at presentation and export only, never mid-computation.
+
+See `docs/FINANCIAL-MODEL.md` for the formal model.
+
+## How the AI analyst retrieves evidence
+
+The analyst receives nine read-only tools and nothing else:
+
+| Tool | Purpose |
+|---|---|
+| `get_financial_metric` | One monthly aggregate (revenue, COGS, gross profit, opex, operating result, margins) |
+| `get_pnl` | Line-by-line monthly P&L |
+| `get_budget_variance` | Variance for a leaf account or every line |
+| `get_cost_drivers` | Deterministic contribution ranking |
+| `get_variance_decomposition` | Rate/volume split with unexplained residual |
+| `compare_periods` | One leaf account across two actual periods |
+| `get_data_quality` | Row counts, findings and unavailable values |
+| `get_source_evidence` | Bounded lineage behind one authorised fact |
+| `get_window_summary` | YTD, QTD or rolling 3/6/12-month window |
+
+There is no SQL, filesystem, shell, network or write tool. Every successful
+financial result carries `claim_cells`: the exact identity, period, currency,
+unit, comparison basis, direction and evidence key a claim must cite. The
+runtime bounds model calls, tool calls, tokens, payload bytes and wall-clock
+time, and refuses a repeated identical call.
+
+The system prompt is generated from the authoritative claim enums and parser
+required-field list, so the instruction cannot drift from the code that
+validates the answer.
+
+When the question is ambiguous, the analyst may return a typed `clarification`
+instead of guessing a metric or period. When it asks for something the
+workspace does not model (for example a cash balance), it returns a typed
+`unsupported` response. A malformed final structured answer gets at most one
+bounded, tool-free repair turn, charged against the same budget.
+
+## How independent verification works
+
+1. A persisted snapshot is loaded read-only and its digest re-checked.
+2. A fact pack is built from the stored, authenticated snapshot cells.
+3. The model proposes typed claims. It cannot supply a status.
+4. The verifier checks schema, identity, period, currency, unit, comparison
+   basis, direction and evidence cell, then compares the value with the
+   authenticated cell.
+5. Only a sealed verdict is rendered as a verified fact. Unsupported,
+   unverifiable and rejected claims are listed with reason codes.
+6. The claim ledger records the run append-only; review can annotate or reject,
+   never verify.
+
+## What verified does and does not mean
+
+`verified` means: *this exact value, for this identity, period, currency, unit
+and comparison basis, matches the authenticated kernel result, and the cited
+evidence exists.*
+
+It does **not** mean: the question was understood, the interpretation is
+correct, the model is reliable, the data is complete, the analysis is suitable
+for a decision, or the system is free of hallucinations. An answer can contain a
+verified fact and an unverified interpretation; the UI and reports separate
+them. A run can be a correct clarification or refusal with no verified claim at
+all.
+
+Verified status is not a financial opinion and not a regulatory attestation.
+
+## Connecting a hosted or local model
+
+Live model access is opt-in and never enabled by default. Configuration is read
+from the environment at runtime; no credential is stored in the repository.
 
 ```powershell
-cd web
-npm install
-npm run typecheck
-npm test
-npm run build
+$env:FINAGENTOS_LIVE_PROVIDER = "openai_compatible"
+$env:FINAGENTOS_LIVE_BASE_URL = "https://api.studio.nebius.ai/v1"
+$env:FINAGENTOS_LIVE_MODEL    = "deepseek-ai/DeepSeek-V4-Pro-0813"
+$env:FINAGENTOS_LIVE_EGRESS   = "1"          # explicit owner authorisation
+$env:FINAGENTOS_API_KEY       = "<your key>" # environment only, never committed
+
+.\.venv\Scripts\python.exe -m finagentos agent-live `
+  --path finagentos-workspaces\northwind-demo `
+  --snapshot <snapshot-id> `
+  --question "What was total revenue in November 2026?" `
+  --confirm-live
 ```
 
-## Static public demo (B13)
+A local Ollama endpoint is the loopback alternative and needs no key. Only
+synthetic demo data should ever be sent to a hosted endpoint. See
+`docs/MODEL-BENCHMARKS.md` and `docs/PROVIDER-INTEROPERABILITY.md`.
 
-The same workspace can be built as a self-contained static bundle that needs no
-backend, no credential and no model:
+## What stays local and what may leave
+
+**Always local:** the workspace database, snapshots, import rows, mappings,
+reports, audit records, claim ledger, review history, the static demo and every
+offline command. No telemetry, no analytics, no cloud storage.
+
+**May leave only with explicit authorisation:** a live model request. When
+`FINAGENTOS_LIVE_EGRESS` is not `1`, the runtime refuses to construct an
+external provider at all. The request contains the system prompt, the question,
+the tool schemas and the tool results already retrieved — never the database
+file, a filesystem path, a credential or another workspace. Provider error
+bodies and hidden reasoning are never persisted; diagnostics are a fixed,
+allow-listed vocabulary.
+
+## Reports and exports
 
 ```powershell
-cd web
-npm ci
-npm run build:demo          # writes demo_site/dist
-cd ..
-.\.venv\Scripts\python.exe -m finagentos public-demo   # writes demo_site/dist/data
-.\.venv\Scripts\python.exe -m http.server 4173 --directory demo_site/dist
+.\.venv\Scripts\python.exe -m finagentos export --output reports
 ```
 
-Open <http://127.0.0.1:4173/>. Every financial value is precomputed by the
-kernel at generation time and the assistant replays labelled scripted traces;
-imports, recomputation and live AI are disabled in this mode. Re-generating
-from the same source is byte-identical. This repository does not deploy the
-bundle. See `docs/B13-PUBLIC-DEMO.md`.
+One management report is produced as HTML, Markdown and CSV. Verified facts are
+rendered from typed claims and kernel cells; model prose survives only as
+labelled unverified text; imported content is escaped. The static demo includes
+a pre-generated copy.
 
-## AI evaluation (offline)
+## Evaluation framework
+
+The framework separates three things that are easy to confuse:
+
+1. **Offline oracle benchmark** — deterministic fixtures replay the expected
+   facts against the real kernel and verifier. It validates the plumbing; it
+   measures no model.
+2. **Offline adversarial negative control** — a fixture submits known-false
+   claims and must be refused.
+3. **Live benchmark** — an owner-authorised model runs the 30-case dataset.
 
 ```powershell
-.\.venv\Scripts\python.exe -m finagentos eval dataset
-.\.venv\Scripts\python.exe -m finagentos eval offline --out artifacts/evaluation
+# Northwind 30-case benchmark, deterministic fixtures
+.\.venv\Scripts\python.exe -m finagentos eval run --mode offline-fixture --create-demo --out artifacts\evaluation-v2
+
+# Independent second workspace (Nordvik Verkstad, SEK), acceptance suite
+.\.venv\Scripts\python.exe -m finagentos nordvik-workspace --path artifacts\nordvik
+.\.venv\Scripts\python.exe -m pytest tests\integration\evaluation\test_nordvik_generalization.py -q
 ```
 
-The versioned dataset contains 24 financial questions with hand-derived
-expected values; `eval offline` exercises the scoring and verification path
-against deterministic fixtures. **No model was called**: live evaluation needs
-separate owner authorisation. See `docs/AI-EVALUATION.md`.
+The Northwind v2 dataset is `evaluation/dataset/v2/northwind-2026-11.json`.
+The isolated generalization suite is
+`evaluation/dataset/v2/nordvik-2027-06.json` (schema `2.1.0`, 20 cases). Its
+expected values are derived independently from the published source constants;
+it shares no answers with Northwind. Fixture performance in either suite is a
+property of the fixtures and the kernel, **not** a measurement of a real
+model's intelligence.
 
-## Command overview
+## Historical model results
 
-```
-finagentos workspace create --path DIR --chart FILE
-finagentos workspace show|validate|list
-finagentos actuals --file CSV|XLSX --mapping FILE [--batch-id ID]
-finagentos budget  --file CSV|XLSX --mapping FILE [--batch-id ID]
-finagentos validate --batch ID
-finagentos compute --period YYYY-MM --actual-batch ID --budget-batch ID
-finagentos pnl|variance|data-quality --period YYYY-MM --actual-batch ID --budget-batch ID
-finagentos drivers ranking|decomposition|rows ...
-finagentos verify claims --snapshot ID --input claims.json [--strict] [--record]
-finagentos verify recompute --snapshot ID
-finagentos review annotate|reject --claim ID --reason TEXT
-finagentos export --period YYYY-MM --snapshot ID --actual-batch ID --budget-batch ID \
-                   --export-format html|markdown|csv --out DIR
-finagentos agent-demo --path DIR
-finagentos agent-live ... --dry-run
-finagentos eval dataset|offline
-finagentos public-demo [--out demo_site/dist]
-finagentos ui [--root DIR] [--host 127.0.0.1] [--port 8000]
-finagentos version
-```
+These are owner-authorised live measurements against the **Northwind v2
+30-case** dataset at the stated commit. They are historical: they do not
+describe code added later, and they are not universal compatibility claims.
 
-Every command accepts `--format json` and emits
-`{"schema_version": "1.0.0", "command": ..., "data": ...}`. The `export`
-command uses `--export-format` for the artifact format and `--format json`
-for the envelope, because one flag cannot carry both meanings.
+| Model | Run | Financial Intelligence Score | Cases | Completed | Notes |
+|---|---|---|---|---|---|
+| `deepseek-ai/DeepSeek-V4-Pro-0813` | full 30 | 91.998 / 100 | 30 | 26 | 2 provider errors, 1 resource-exhausted, 1 partial; 7 safety gates passed |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1017` | full 30 | 86.400 / 100 | 30 | 22 | 7 safety gates passed |
+| `openai/gpt-oss-120b` | 6-case smoke | 99.826 / 100 | 6 | — | smoke only |
+| `openai/gpt-oss-120b` | partial | 77.913 / 100 | 17 evaluated, 13 skipped | — | stopped after 5 provider errors; not a complete evaluation |
+| `zai-org/GLM-5.4` | 6-case smoke | 70.435 / 100 | 6 | 4 | 2 provider errors; not comparable to a full run |
+| `Qwen/Qwen3.8-27B` | 2 cases | — | 2 executed, 4 skipped | 2 | both attempted cases hit provider errors; not a comparable evaluation |
 
-Exit codes: `0` success, `1` validation/integrity failure, `2` verification
-failure under `--strict`, `3` input/usage error, `4` internal error.
-
-See `docs/CLI.md` for the full contract.
-
-## Financial principles
-
-- Money is exact: integer minor units at rest and `decimal.Decimal` in
-  computation. Binary floating point is never used for financial values.
-- The same inputs produce the same values, digest and report numbers on every
-  run; no clock or randomness enters a computed artefact.
-- Rounding is half-up to the currency minor unit at presentation only.
-  Comparisons use unrounded values; percentage tolerance is 0.1 percentage
-  points.
-- Variance is `actual - budget`; favourability comes from the account's sign
-  rule. Operating result is a profit-type metric.
-- A missing value is reported as missing, never as zero.
-- The kernel is the only producer of financial numbers. CLI, report and
-  verification copy its output.
-
-## Verification boundaries
-
-- A fact pack is trusted only when built by `fact_pack_from_snapshot` (the
-  snapshot's database rows and files are re-verified against its digest) or
-  `fact_pack_from_kernel` (the digest is recomputed, never supplied).
-- A caller-built pack, a legacy shared-row-set pack or a fabricated
-  verification result is refused by the production verifier and ledger.
-- Every numeric claim is checked field by field against the cited cell, then
-  for value, then by a deterministic numeric-token scan of its text.
-- The scan enforces currency attribution, percentage-point versus percentage
-  level, and uncited extra figures. It does not understand direction,
-  period or causal prose; such prose is never rendered as a verified fact.
-- A hash proves consistency under a trust model, not the external truth of
-  source data. Reports and the ledger are not tamper-proof against a user
-  who controls the filesystem. This is an application-level boundary, not a
-  cryptographic sandbox against arbitrary code execution.
-
-## Reports and independent recomputation
-
-The HTML and Markdown exporters render the same immutable report model; CSV
-exports carry exact machine-readable values. HTML is self-contained (no
-script, font, image or network reference), and all dynamic text is escaped.
-Markdown table cells escape link, image, code-span and table syntax.
-
-`verify recompute` rebuilds the model from the batches, rows, chart, drivers
-and model version recorded in the snapshot manifest, then compares the
-canonical cell digest. Classifications: `match`, `incompatible_model_version`,
-`missing_source_evidence`, `changed_input_data`, `modified_persisted_results`,
-`invalid_snapshot_artifact`, `unsupported_recomputation`.
-
-## Tests
-
-```bash
-.venv/bin/python -m pytest tests/unit tests/golden tests/report tests/integration tests/cli
-.venv/bin/python -m ruff check .
-.venv/bin/python -m ruff format --check .
-.venv/bin/python -m mypy
-```
-
-The 100,000-row ingest performance test and the full cross-platform CI matrix
-are executed by the owner before release; see `docs/RELEASE-READINESS.md`.
-
-## Repository layout
-
-```text
-FinAgentOS/
-├─ pyproject.toml          # packaging, console script, tool configuration
-├─ AGENTS.md               # binding development rules
-├─ docs/                   # PRD, architecture, financial model, CLI, readiness
-├─ mappings/               # committed import mappings
-├─ src/finagentos/
-│  ├─ domain/              # exact money, periods, accounts, signs, digests
-│  ├─ kernel/              # P&L, variance, margins, drivers, decomposition
-│  ├─ ingest/              # CSV/XLSX readers, mappings, validation, quality
-│  ├─ data/                # SQLite schema, repositories, snapshots, ledger
-│  ├─ verify/              # typed claims, fact packs, verifier, ledger, review
-│  ├─ report/              # report model, HTML, Markdown, CSV, data quality
-│  ├─ app/                 # workspace/chart, compute, recompute services
-│  ├─ demo/                # deterministic synthetic company and workflow
-│  └─ cli/                 # argparse command tree, envelopes, exit codes
-└─ tests/                  # unit, golden, property, integration, report, CLI
-```
+Category strengths for DeepSeek V4 Pro: financial reporting 100 %, cost drivers
+100 %, adversarial hallucination 100 %, budget variance 99.25 %, data quality
+99.56 %. Raw artifacts are preserved under `artifacts/eval-v2/` and are not
+rewritten by a later run. Full detail and limitations: `docs/MODEL-BENCHMARKS.md`.
 
 ## Known limitations
 
-- The API and UI milestones are not implemented; the CLI is the only surface.
-- Snapshot files and SQLite rows are coordinated inside one database
-  transaction and a partially written directory is removed, but a host crash
-  exactly between the commit and a filesystem flush is not a proven atomic
-  guarantee.
-- The stored cell carries the exact unavailability reason (`zero_budget`,
-  `missing_actual`, `missing_budget`, `undefined_margin`, ...) from schema v3
-  onward. A snapshot recorded before v3 never stored a reason, so its
-  unavailable cells read back with the documented neutral `missing_value`
-  rather than an invented cause; the stored value stays unavailable and is
-  never turned into zero. Recomputing such a legacy snapshot still reports
-  `match` by comparing the pre-v3 digest view, and the snapshot id derived
-  from the input digest is unchanged.
-- `WorkspaceReader.open_read_only` binds to SQLite `mode=ro` with
-  `PRAGMA query_only = ON`; the engine refuses INSERT/UPDATE/DELETE and DDL.
-  This is a capability boundary for a future agent query surface, not a
-  complete security sandbox for the Python process or the filesystem.
-- Cross-platform CI, the 100,000-row benchmark and professional accessibility
-  review have not been run. Packaging and a clean-venv install were verified
-  locally on Windows with Python 3.11 only.
+- **One primary dataset.** The live benchmark uses one synthetic company. A
+  second workspace exists as a deterministic acceptance suite, not as a second
+  live benchmark.
+- **Model-dependent completion.** A hosted model can still fail at the provider
+  layer, exhaust a budget, or answer partially. The runtime reports this
+  honestly instead of scoring a network outage as financial reasoning.
+- **Not production-certified.** No regulatory compliance, no audit opinion, no
+  suitability for confidential employer data.
+- **Single currency per workspace.** No FX, no consolidation, no cash ledger,
+  no balance sheet.
+- **Semantic prose is not graded.** Verification is numeric and structural;
+  qualitative interpretation is labelled unverified, not machine-scored.
+- **Windows-first.** The documented scripts target PowerShell; Linux/macOS
+  commands are provided but less exercised.
+- **Packaged artifacts.** A distribution built after `npm run build` includes
+  the browser UI (`finagentos/ui/dist`). The benchmark datasets live in the
+  repository `evaluation/` directory and require a source checkout for `eval`
+  commands.
 
-## Contribution rules
+## Documentation map
 
-`AGENTS.md` holds the binding rules: deterministic calculations, `Decimal`
-money, AI output never authoritative, no credentials, no confidential data,
-no external infrastructure, and no automatic commit, push or publish.
+| Document | Contents |
+|---|---|
+| `docs/ARCHITECTURE.md` | Technical design and module boundaries |
+| `docs/PRD.md` | Product requirements |
+| `docs/AGENT.md` | Agent runtime and tool contract |
+| `docs/FINANCIAL-MODEL.md` | Exact financial model |
+| `docs/VERIFICATION.md` | Claim verification and coverage |
+| `docs/SECURITY.md` | Trust boundary and data handling |
+| `docs/INSTALLATION.md` | Install, packaging and startup |
+| `docs/MODEL-BENCHMARKS.md` | Provider matrix and results |
+| `docs/AI-EVALUATION-V2.md` | Benchmark design and scoring |
+| `docs/PORTFOLIO-WALKTHROUGH.md` | Guided tour of the architecture |
+| `docs/FINAL-RELEASE-AUDIT.md` | Release-candidate audit |
+| `docs/FINAL-SPRINT-2.md` | Sprint 2 engineering handover |
+| `CHANGELOG.md` | Version history |
 
-## Licence
+---
 
-Proprietary — internal project. All rights reserved. Branding and licence
-are owner decisions; v0.1 is not published.
+FinAgentOS is not affiliated with any real company. Every company, account,
+amount and document in the demo is synthetic and generated deterministically.

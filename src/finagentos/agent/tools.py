@@ -416,8 +416,10 @@ def build_specs() -> tuple[ToolSpec, ...]:
             name="get_window_summary",
             version="1.0.0",
             description=(
-                "Authenticated multi-period result of the bound period: year to "
-                "date, quarter to date or a rolling 3/6/12-month window. Returns "
+                "Authenticated multi-period result of the bound period. Use for "
+                "ANY span longer than one month — a phrase such as 'the two "
+                "months to November', year to date, quarter to date or a rolling "
+                "3/6/12-month window. Never sum monthly results yourself. Returns "
                 "the exact metric identity and fact cells a claim must cite; an "
                 "unsupported window returns no value."
             ),

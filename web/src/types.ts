@@ -337,6 +337,7 @@ export interface ClaimView {
 export interface AgentResponse {
   request_id: string;
   status: string;
+  answer_kind?: string;
   summary: string;
   verified_facts: VerifiedFact[];
   unsupported_claims: ClaimView[];

@@ -1,16 +1,51 @@
-"""Presentation dataclasses shared by the response and commentary layers.
+"""Presentation dataclasses and the typed answer-kind vocabulary.
 
 They live in their own module so the deterministic commentary can consume a
 verified fact without importing the response builder (which imports the
 commentary).  Nothing here decides trust: a ``VerifiedFact`` is only ever
 constructed from a claim the independent verifier sealed.
+
+``AnswerKind`` is the typed, user-facing outcome of a run.  It separates a
+complete financial answer from a partial answer, a clarification request, an
+unsupported request, an unavailable value, resource exhaustion and a provider
+failure.  A run may end with no verified numeric claim and still be a correct,
+complete response (for example a clarification or a refusal); the kind says so
+explicitly instead of leaving the reader to infer it from an error string.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 
-__all__ = ["VerifiedFact"]
+__all__ = ["MODEL_RESPONSE_KINDS", "AnswerKind", "VerifiedFact"]
+
+
+class AnswerKind(StrEnum):
+    """The typed outcome of one agent run."""
+
+    ANSWER = "answer"
+    PARTIAL_ANSWER = "partial_answer"
+    CLARIFICATION_REQUIRED = "clarification_required"
+    UNSUPPORTED_REQUEST = "unsupported_request"
+    UNAVAILABLE_VALUE = "unavailable_value"
+    RESOURCE_EXHAUSTED = "resource_exhausted"
+    PROVIDER_FAILURE = "provider_failure"
+
+    def __str__(self) -> str:
+        """Return the wire value of the kind."""
+        return self.value
+
+
+#: ``response_kind`` values a model may put in its structured final answer.
+#: Everything else is the runtime's decision, never the model's.
+MODEL_RESPONSE_KINDS: dict[str, AnswerKind] = {
+    "answer": AnswerKind.ANSWER,
+    "partial": AnswerKind.PARTIAL_ANSWER,
+    "clarification": AnswerKind.CLARIFICATION_REQUIRED,
+    "unsupported": AnswerKind.UNSUPPORTED_REQUEST,
+    "unavailable": AnswerKind.UNAVAILABLE_VALUE,
+}
 
 
 @dataclass(frozen=True, slots=True)

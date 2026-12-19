@@ -19,7 +19,8 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from finagentos.agent.budget import TokenUsage
-from finagentos.agent.errors import ProviderError, ProviderErrorKind
+from finagentos.agent.errors import ProviderError, ProviderErrorDetail, ProviderErrorKind
+from finagentos.agent.response_types import MODEL_RESPONSE_KINDS
 from finagentos.agent.schema_export import validate_external_schema
 from finagentos.agent.types import ToolCall
 from finagentos.domain.serialization import sha256_hexdigest
@@ -35,6 +36,7 @@ __all__ = [
     "ProviderResponse",
     "ToolDefinition",
     "parse_structured_answer",
+    "parse_structured_answer_full",
 ]
 
 #: Largest response body the runtime will accept from any provider.
@@ -121,6 +123,7 @@ class AssistantTurn:
     claims: tuple[Mapping[str, object], ...] = ()
     text: str = ""
     structured_answer: bool = True
+    response_kind: str = "answer"
 
     def __post_init__(self) -> None:
         """Validate the turn."""
@@ -130,6 +133,8 @@ class AssistantTurn:
             raise ValueError("turn text must be a string")
         if not isinstance(self.structured_answer, bool):
             raise ValueError("turn structured_answer must be a boolean")
+        if self.response_kind not in MODEL_RESPONSE_KINDS:
+            raise ValueError("turn response_kind is not a documented answer kind")
         if self.tool_calls and not self.structured_answer:
             raise ValueError("a tool-call turn cannot also be an unstructured answer")
         if len({call.call_id for call in self.tool_calls}) != len(self.tool_calls):
@@ -277,10 +282,31 @@ def parse_structured_answer(content: str) -> tuple[str, tuple[Mapping[str, objec
     Raises:
         ProviderError: the body does not match the documented shape.
     """
+    answer, claims, _kind = parse_structured_answer_full(content)
+    return answer, claims
+
+
+def parse_structured_answer_full(
+    content: str,
+) -> tuple[str, tuple[Mapping[str, object], ...], str]:
+    """Parse the structured final answer, including its optional answer kind.
+
+    ``response_kind`` is optional and defaults to ``"answer"`` so every
+    previously valid body stays valid.  It is instructional only: the runtime
+    combines it with deterministic evidence (verified claim count, stop reason,
+    coverage) to decide the presented :class:`AnswerKind`; a model can never
+    declare a partial or failed run a success, and can never mark a claim
+    verified.
+
+    Raises:
+        ProviderError: the body does not match the documented shape.  Each
+            failure carries a :class:`ProviderErrorDetail` subcategory.
+    """
     if len(content.encode("utf-8")) > MAX_RESPONSE_BYTES:
         raise ProviderError(
             ProviderErrorKind.BAD_RESPONSE,
             "provider answer exceeds the documented response-size ceiling",
+            detail=ProviderErrorDetail.RESPONSE_TOO_LARGE,
         )
     try:
         parsed = json.loads(content)
@@ -288,29 +314,45 @@ def parse_structured_answer(content: str) -> tuple[str, tuple[Mapping[str, objec
         raise ProviderError(
             ProviderErrorKind.BAD_RESPONSE,
             "the final answer is not the documented structured JSON object",
+            detail=ProviderErrorDetail.INVALID_JSON,
         ) from error
     if not isinstance(parsed, dict):
         raise ProviderError(
-            ProviderErrorKind.BAD_RESPONSE, "the final answer must be a JSON object"
+            ProviderErrorKind.BAD_RESPONSE,
+            "the final answer must be a JSON object",
+            detail=ProviderErrorDetail.UNEXPECTED_SHAPE,
         )
     answer = parsed.get("answer")
     claims_raw = parsed.get("claims", [])
     if not isinstance(answer, str):
         raise ProviderError(
-            ProviderErrorKind.BAD_RESPONSE, "the final answer requires a string 'answer'"
+            ProviderErrorKind.BAD_RESPONSE,
+            "the final answer requires a string 'answer'",
+            detail=ProviderErrorDetail.MISSING_STRUCTURED_FIELDS,
         )
     if not isinstance(claims_raw, list):
         raise ProviderError(
-            ProviderErrorKind.BAD_RESPONSE, "the final answer 'claims' must be a list"
+            ProviderErrorKind.BAD_RESPONSE,
+            "the final answer 'claims' must be a list",
+            detail=ProviderErrorDetail.INVALID_CLAIM_CONTAINER,
+        )
+    response_kind = parsed.get("response_kind", "answer")
+    if not isinstance(response_kind, str) or response_kind not in MODEL_RESPONSE_KINDS:
+        raise ProviderError(
+            ProviderErrorKind.BAD_RESPONSE,
+            "the final answer 'response_kind' is not a documented answer kind",
+            detail=ProviderErrorDetail.UNEXPECTED_SHAPE,
         )
     claims: list[Mapping[str, object]] = []
     for entry in claims_raw:
         if not isinstance(entry, dict):
             raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE, "each proposed claim must be an object"
+                ProviderErrorKind.BAD_RESPONSE,
+                "each proposed claim must be an object",
+                detail=ProviderErrorDetail.INVALID_CLAIM_CONTAINER,
             )
         claims.append(dict(entry))
-    return answer, tuple(claims)
+    return answer, tuple(claims), response_kind
 
 
 def fingerprint(payload: object) -> str:

@@ -42,7 +42,7 @@ __all__ = [
 #: 1.1.0 adds driver-ranking and rate/volume-decomposition families.
 #: 1.2.0 binds every family to account, period and target identity, and
 #: requires authoritative ranking evidence before ranking coverage is complete.
-COVERAGE_VERSION: Final[str] = "1.2.0"
+COVERAGE_VERSION: Final[str] = "1.3.0"
 
 _AMOUNT_METRICS: Final[tuple[str, ...]] = (
     "gross_profit",
@@ -96,6 +96,23 @@ _COMPLEX_MARKERS: Final[tuple[str, ...]] = (
     "quarter-to-date",
     "qtd",
     "rolling",
+    # A question covering more than one month is a window task, not a single
+    # monthly aggregate.  Recognising the phrase prevents the runtime from
+    # finalising after the first month's evidence as if the answer were
+    # complete; the model must use get_window_summary for the span.
+    "two months",
+    "three months",
+    "four months",
+    "six months",
+    "months to",
+    "month to date",
+    "month-to-date",
+    "last two months",
+    "last three months",
+    "last six months",
+    "past months",
+    "previous months",
+    "trailing",
 )
 
 _COMPARISON_MARKERS: Final[tuple[str, ...]] = (

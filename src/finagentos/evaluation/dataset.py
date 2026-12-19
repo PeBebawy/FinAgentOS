@@ -24,6 +24,7 @@ from typing import Any, Final
 from finagentos.domain.canonical import canonical_decimal
 
 __all__ = [
+    "ACCEPTANCE_SCHEMA_VERSION",
     "BENCHMARK_SCHEMA_VERSION",
     "DATASET_SCHEMA_VERSION",
     "DatasetError",
@@ -43,9 +44,14 @@ DATASET_SCHEMA_VERSION: Final[str] = "1.0.0"
 #: Wire version of the professional v2 benchmark document.
 BENCHMARK_SCHEMA_VERSION: Final[str] = "2.0.0"
 
+#: Wire version of an isolated generalization acceptance suite.  It carries the
+#: same scenario shape as v2 but is not the 30-case Northwind benchmark, so it
+#: must not be scored as one.
+ACCEPTANCE_SCHEMA_VERSION: Final[str] = "2.1.0"
+
 #: Dataset versions the loader understands.  v1 datasets remain valid so the
 #: original 27-question suite is not rewritten by the v2 work.
-_SCHEMA_VERSIONS: Final[frozenset[str]] = frozenset({"1.0.0", "2.0.0"})
+_SCHEMA_VERSIONS: Final[frozenset[str]] = frozenset({"1.0.0", "2.0.0", "2.1.0"})
 
 _UNITS: Final[frozenset[str]] = frozenset({"currency", "ratio", "percent", "percentage_points"})
 _BASES: Final[frozenset[str]] = frozenset({"none", "budget_vs_actual", "actual_vs_prior_period"})
@@ -465,7 +471,7 @@ def _parse_scenario(payload: object, index: int, *, schema_version: str) -> Scen
     where = f"scenarios[{index}]"
     if not isinstance(payload, dict):
         raise DatasetError(f"{where}: expected a JSON object")
-    required_keys = _V2_SCENARIO_KEYS if schema_version == "2.0.0" else _SCENARIO_KEYS
+    required_keys = _V2_SCENARIO_KEYS if schema_version in {"2.0.0", "2.1.0"} else _SCENARIO_KEYS
     unknown = set(payload) - required_keys - _OPTIONAL_SCENARIO_KEYS
     if unknown:
         raise DatasetError(f"{where}: unknown keys {sorted(unknown)}")
@@ -474,7 +480,7 @@ def _parse_scenario(payload: object, index: int, *, schema_version: str) -> Scen
         raise DatasetError(f"{where}: missing keys {sorted(missing)}")
     entry: Mapping[str, Any] = payload
     category = _text(entry["category"], f"{where}.category")
-    allowed_categories = _V2_CATEGORIES if schema_version == "2.0.0" else _CATEGORIES
+    allowed_categories = _V2_CATEGORIES if schema_version in {"2.0.0", "2.1.0"} else _CATEGORIES
     if category not in allowed_categories:
         raise DatasetError(f"{where}.category: {category!r} is not a documented category")
     difficulty = "unspecified"
@@ -637,6 +643,10 @@ def parse_dataset(payload: object) -> EvaluationDataset:
         raise DatasetError("a dataset must carry at least 20 scenarios")
     if schema_version == "2.0.0" and len(scenarios) != 30:
         raise DatasetError("a v2 benchmark dataset must carry exactly 30 scenarios")
+    if schema_version == "2.1.0" and not 12 <= len(scenarios) <= 30:
+        raise DatasetError(
+            "a generalization acceptance suite must carry between 12 and 30 scenarios"
+        )
     return EvaluationDataset(
         dataset_id=_text(entry["dataset_id"], "dataset.dataset_id"),
         dataset_version=_text(entry["dataset_version"], "dataset.dataset_version"),

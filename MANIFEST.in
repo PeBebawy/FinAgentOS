@@ -1,0 +1,14 @@
+include README.md
+include CHANGELOG.md
+include AGENTS.md
+include pyproject.toml
+
+recursive-include docs *.md
+recursive-include evaluation *.json *.md
+recursive-include mappings *.json
+recursive-include scripts *.py *.ps1 *.sh
+graft src/finagentos/ui/dist
+
+global-exclude *.pyc
+global-exclude __pycache__
+global-exclude .DS_Store

@@ -4,23 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "finagentos"
-version = "0.1.0"
-description = "FinAgentOS — deterministic financial analysis workspace (under development)"
+version = "1.0.0rc1"
+description = "FinAgentOS — deterministic financial analysis workspace with an independently verified AI analyst"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
-license = "LicenseRef-Proprietary"
+license = { text = "Proprietary — all rights reserved" }
 authors = [{ name = "FinAgentOS contributors" }]
 keywords = ["finance", "fp&a", "deterministic", "variance-analysis"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Financial and Insurance Industry",
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "License :: Other/Proprietary License",
   "Typing :: Typed",
 ]
-# No runtime dependencies yet: B0 is the project skeleton only.
-# Runtime deps (fastapi, uvicorn, pydantic, typer, jinja2, openpyxl, httpx) are
-# introduced by the modules that need them, per docs/ARCHITECTURE.md section 3.
+# Runtime dependency of the financial core: XLSX read/write only.
+# The local API/UI is an optional extra so `pip install finagentos` has no web
+# dependency.
 dependencies = [
   "openpyxl>=3.1,<4.0",
 ]

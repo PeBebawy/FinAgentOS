@@ -23,6 +23,7 @@ from finagentos.agent.errors import (
     AgentRequestError,
     ProviderDiagnostics,
     ProviderError,
+    ProviderErrorDetail,
     ProviderErrorKind,
 )
 from finagentos.agent.providers.base import (
@@ -31,7 +32,7 @@ from finagentos.agent.providers.base import (
     ProviderRequest,
     ProviderResponse,
     fingerprint,
-    parse_structured_answer,
+    parse_structured_answer_full,
     serialise_messages,
     serialise_tools,
 )
@@ -233,6 +234,7 @@ class OpenAICompatibleProvider:
                     endpoint_host=self._policy.host,
                     attempt=attempt,
                     error_kind=error.kind,
+                    detail=error.detail,
                     http_status=error.status,
                     retryable=error.retryable,
                     transport_invoked=transport_invoked or error.transport_invoked,
@@ -308,33 +310,45 @@ class OpenAICompatibleProvider:
             raise ProviderError(
                 ProviderErrorKind.BAD_RESPONSE,
                 "provider response exceeds the documented size ceiling",
+                detail=ProviderErrorDetail.RESPONSE_TOO_LARGE,
             )
         try:
             parsed = json.loads(response.body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE, "provider response is not valid JSON"
+                ProviderErrorKind.BAD_RESPONSE,
+                "provider response is not valid JSON",
+                detail=ProviderErrorDetail.INVALID_JSON,
             ) from error
         if not isinstance(parsed, dict):
             raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE, "provider response must be a JSON object"
+                ProviderErrorKind.BAD_RESPONSE,
+                "provider response must be a JSON object",
+                detail=ProviderErrorDetail.UNEXPECTED_SHAPE,
             )
         choices = parsed.get("choices")
         if not isinstance(choices, list) or not choices:
             raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE, "provider response carries no choices"
+                ProviderErrorKind.BAD_RESPONSE,
+                "provider response carries no choices",
+                detail=ProviderErrorDetail.MISSING_STRUCTURED_FIELDS,
             )
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         if not isinstance(message, dict):
             raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE, "provider response carries no message"
+                ProviderErrorKind.BAD_RESPONSE,
+                "provider response carries no message",
+                detail=ProviderErrorDetail.MISSING_STRUCTURED_FIELDS,
             )
+        finish_reason = choices[0].get("finish_reason") if isinstance(choices[0], dict) else None
         content = message.get("content")
         if content is None:
             content = ""
         if not isinstance(content, str):
             raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE, "provider message content must be a string"
+                ProviderErrorKind.BAD_RESPONSE,
+                "provider message content must be a string",
+                detail=ProviderErrorDetail.UNEXPECTED_SHAPE,
             )
         tool_calls = self._tool_calls(message.get("tool_calls"))
         usage = self._usage(parsed.get("usage"))
@@ -344,15 +358,45 @@ class OpenAICompatibleProvider:
 
         if tool_calls:
             turn = AssistantTurn(content=content, tool_calls=tuple(tool_calls))
+        elif finish_reason == "length":
+            # The provider stopped at the output ceiling: the body is a prefix,
+            # not a complete answer.  Reported distinctly so a truncation is
+            # never mistaken for malformed model reasoning.
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE,
+                "the provider stopped at the output-token ceiling; the turn is truncated",
+                detail=ProviderErrorDetail.TRUNCATED_OUTPUT,
+            )
+        elif not content.strip():
+            if not request.tools:
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "the provider returned an empty assistant message",
+                    detail=ProviderErrorDetail.EMPTY_RESPONSE,
+                )
+            # A tool-enabled turn with no content and no call is prose-less:
+            # the runtime may still spend its one finalisation turn.
+            turn = AssistantTurn(content=content, structured_answer=False)
+        elif finish_reason not in (None, "stop"):
+            raise ProviderError(
+                ProviderErrorKind.BAD_RESPONSE,
+                "the provider reported an unexpected finish reason",
+                detail=ProviderErrorDetail.UNEXPECTED_FINISH_REASON,
+            )
         else:
             try:
-                answer, claims = parse_structured_answer(content)
+                answer, claims, response_kind = parse_structured_answer_full(content)
             except ProviderError:
                 if not request.tools:
                     raise
                 turn = AssistantTurn(content=content, structured_answer=False)
             else:
-                turn = AssistantTurn(content=content, text=answer, claims=claims)
+                turn = AssistantTurn(
+                    content=content,
+                    text=answer,
+                    claims=claims,
+                    response_kind=response_kind,
+                )
         return ProviderResponse(
             turn=turn,
             usage=usage,
@@ -376,21 +420,31 @@ class OpenAICompatibleProvider:
             return []
         if not isinstance(raw, list):
             raise ProviderError(
-                ProviderErrorKind.BAD_RESPONSE, "provider tool_calls must be a list"
+                ProviderErrorKind.BAD_RESPONSE,
+                "provider tool_calls must be a list",
+                detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
             )
         parsed: list[ToolCall] = []
         for entry in raw:
             if not isinstance(entry, dict):
                 raise ProviderError(
-                    ProviderErrorKind.BAD_RESPONSE, "each tool call must be an object"
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "each tool call must be an object",
+                    detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
                 )
             call_id = entry.get("id")
             function = entry.get("function")
             if not isinstance(call_id, str) or not call_id:
-                raise ProviderError(ProviderErrorKind.BAD_RESPONSE, "a tool call carries no id")
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "a tool call carries no id",
+                    detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
+                )
             if not isinstance(function, dict):
                 raise ProviderError(
-                    ProviderErrorKind.BAD_RESPONSE, "a tool call carries no function"
+                    ProviderErrorKind.BAD_RESPONSE,
+                    "a tool call carries no function",
+                    detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
                 )
             name = function.get("name")
             arguments_raw = function.get("arguments")
@@ -398,6 +452,7 @@ class OpenAICompatibleProvider:
                 raise ProviderError(
                     ProviderErrorKind.BAD_RESPONSE,
                     "a tool call's function name or arguments are malformed",
+                    detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
                 )
             try:
                 arguments = json.loads(arguments_raw)
@@ -405,16 +460,22 @@ class OpenAICompatibleProvider:
                 raise ProviderError(
                     ProviderErrorKind.BAD_RESPONSE,
                     "a tool call's arguments are not valid JSON",
+                    detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
                 ) from error
             if not isinstance(arguments, dict):
                 raise ProviderError(
                     ProviderErrorKind.BAD_RESPONSE,
                     "a tool call's arguments must be a JSON object",
+                    detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
                 )
             try:
                 parsed.append(ToolCall(call_id=call_id, name=name, arguments=arguments))
             except AgentRequestError as error:
-                raise ProviderError(ProviderErrorKind.BAD_RESPONSE, error.message) from error
+                raise ProviderError(
+                    ProviderErrorKind.BAD_RESPONSE,
+                    error.message,
+                    detail=ProviderErrorDetail.UNSUPPORTED_TOOL_FORMAT,
+                ) from error
         return parsed
 
     @staticmethod

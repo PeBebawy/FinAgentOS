@@ -104,4 +104,11 @@ export const STATUS_TONE: Record<string, string> = {
   unverifiable: "border-slate-400/40 bg-slate-400/10 text-slate-300",
   rejected: "border-rose-400/40 bg-rose-400/10 text-rose-300",
   neutral: "border-slate-400/40 bg-slate-400/10 text-slate-300",
+  answer: "border-emerald-400/40 bg-emerald-400/10 text-emerald-300",
+  partial_answer: "border-amber-400/40 bg-amber-400/10 text-amber-300",
+  clarification_required: "border-sky-400/40 bg-sky-400/10 text-sky-300",
+  unsupported_request: "border-amber-400/40 bg-amber-400/10 text-amber-300",
+  unavailable_value: "border-slate-400/40 bg-slate-400/10 text-slate-300",
+  resource_exhausted: "border-rose-400/40 bg-rose-400/10 text-rose-300",
+  provider_failure: "border-rose-400/40 bg-rose-400/10 text-rose-300",
 };

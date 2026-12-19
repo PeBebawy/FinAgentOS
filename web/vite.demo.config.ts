@@ -20,7 +20,12 @@ export default defineConfig({
   base,
   build: {
     outDir: "../demo_site/dist",
-    emptyOutDir: true,
+    // Generated fixture data lives under demo_site/dist/data and is produced by
+    // `finagentos public-demo`, not by Vite.  An emptying rebuild would delete
+    // it and leave a bundle that renders an empty demo.  Keep the directory and
+    // let the deterministic build script (scripts/build_demo.py) remove stale
+    // output first when a fully clean build is required.
+    emptyOutDir: false,
     sourcemap: false,
     target: "es2022",
   },

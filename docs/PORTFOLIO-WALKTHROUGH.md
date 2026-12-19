@@ -1,8 +1,8 @@
-# FinAgentOS — interview walkthrough
+# FinAgentOS — portfolio walkthrough
 
 A ten-minute demonstration script for a finance or AI engineering interview.
 Everything described here is implemented in this repository; nothing is a
-roadmap claim.
+roadmap claim. It reflects release candidate `1.0.0-rc.1`.
 
 ## 1. The business problem (60 s)
 
@@ -45,48 +45,67 @@ Open the evidence drawer on a P&L line: row ids, batch ids, source SHA-256 and
 dimensions. That is the difference between "the dashboard says so" and "here is
 the invoice line it came from".
 
-## 6. Controlled model access (60 s)
+## 6. Bounded model access (60 s)
 
-The agent has eight read-only tools with typed schemas, a central budget
-governor, no SQL, no shell, no filesystem and no network of its own. Live
-provider calls require explicit environment configuration *and* a
-`--confirm-live` flag, and `--dry-run` shows exactly what would be contacted
-without contacting it. In this repository no live call was made.
+The analyst has nine read-only tools with typed schemas, a central budget
+governor, no SQL, no shell, no filesystem and no network of its own. A live
+provider call requires explicit environment configuration *and* a
+`--confirm-live` flag; `--dry-run` shows exactly what would be contacted
+without contacting it. A hosted provider refuses to construct without explicit
+egress confirmation. In this release no live call is made by the demo or by CI.
 
-## 7. How it assists an analyst (60 s)
+## 7. Typed uncertainty (60 s)
+
+Ask "how are things going?" and the assistant does not invent a metric: it
+returns a typed clarification. Ask for a cash balance and it returns a typed
+unsupported response instead of zero. Ask for a value that is missing in the
+data and it reports unavailability with a reason. Each run carries an
+`answer_kind`, so the UI and the report distinguish a complete answer, a
+partial answer, a clarification, a refusal, an unavailable value, resource
+exhaustion and a provider failure.
+
+## 8. How it assists an analyst (60 s)
 
 Ask the scripted assistant "how did revenue perform against budget?" and show
 the trail: tool call, kernel output, proposed claim, verification verdict,
 final answer with references to unsupported or unavailable information.
 
-## 8. What is actually implemented
+## 9. What is actually implemented
 
-* v0.1 financial core: exact-decimal kernel, SQLite persistence, CSV/XLSX
-  ingest, P&L, variance, contribution ranking, rate/volume decomposition,
-  verification ledger, reports, CLI, independent recomputation.
-* B10 agent runtime with eight read-only tools, scripted and provider
-  adapters, audit records, adversarial tests.
-* B11/B12 local FastAPI + React workspace (eleven views, light/dark, responsive).
-* Day 2: AI evaluation framework with a 24-question versioned dataset and
-  transparent scoring; a static, backend-free public demo generated from the
-  real kernel and verified to make no backend or provider request.
+- Exact-decimal kernel: P&L, variance, margins, contribution ranking,
+  rate/volume decomposition, YTD/QTD/rolling windows.
+- SQLite persistence, digest-verified snapshots, independent recomputation.
+- CSV/XLSX ingest with versioned mappings, data-quality findings and lineage.
+- Typed claims, authenticated fact packs, independent verifier, append-only
+  claim ledger and review.
+- Nine-tool read-only agent runtime with budgets, typed diagnostics, one
+  bounded finalization repair and typed answer kinds.
+- Local FastAPI service and React workspace (light/dark, responsive,
+  verified-versus-unverified separation, evidence drawer).
+- Static, backend-free public demo generated from the real kernel.
+- Evaluation framework: a 30-case Northwind v2 benchmark with seven safety
+  gates, an adversarial negative control, and an isolated 20-case
+  generalization suite over a second synthetic company (Nordvik Verkstad, SEK).
 
-## 9. What remains experimental or unproven
+## 10. What is experimental or unproven
 
-* No language model has been scored yet; the harness is ready, the smoke test
-  needs owner authorisation.
-* The public demo shows precomputed values only; browser-side verification is
+- Live model results are historical and dataset-specific. DeepSeek V4 Pro
+  scored 91.998/100 on the 30-case Northwind benchmark; four cases did not
+  complete cleanly. Other models are smoke-tested or partial only. No universal
+  compatibility is claimed.
+- The second synthetic workspace is a deterministic acceptance suite. Fixture
+  performance there validates the plumbing, not model intelligence.
+- The public demo shows precomputed values only; browser-side verification is
   deliberately not claimed.
-* Advanced FP&A (forecasting, cash flow, scenarios, Excel round-trip) is v0.3
-  scope and not implemented.
-* The 100 k-row import benchmark currently exceeds its 120 s gate on the
-  development machine; that is an open item, not a marketing claim.
+- Semantic quality of prose is not machine-graded.
+- No production certification, regulatory compliance or suitability for
+  confidential employer data is claimed.
 
-## 10. How a reviewer reproduces it
+## 11. How a reviewer reproduces it
 
 ```powershell
 # financial core + report
-.\.venv\Scripts\python.exe -m finagentos demo --workspace artifacts\demo
+.\.venv\Scripts\python.exe -m finagentos demo
 
 # scripted agent demonstration (no model)
 .\.venv\Scripts\python.exe -m finagentos agent-demo --path artifacts\agent-demo
@@ -94,14 +113,16 @@ final answer with references to unsupported or unavailable information.
 # local workspace
 .\.venv\Scripts\python.exe -m finagentos ui --root finagentos-workspaces
 
-# static demo (no backend, no model)
-cd web; npm ci; npm run build:demo; cd ..
-.\.venv\Scripts\python.exe -m finagentos public-demo
+# static demo (no backend, no model), one clean command
+.\.venv\Scripts\python.exe scripts\build_demo.py
 .\.venv\Scripts\python.exe -m http.server 4173 --directory demo_site\dist
 
-# evaluation dataset (offline fixtures, not model results)
+# evaluation: offline fixtures, not model results
 .\.venv\Scripts\python.exe -m finagentos eval dataset
-.\.venv\Scripts\python.exe -m finagentos eval offline --out artifacts\evaluation
+.\.venv\Scripts\python.exe -m finagentos eval run --mode offline-fixture --create-demo
+
+# second workspace acceptance suite
+.\.venv\Scripts\python.exe -m pytest tests\integration\evaluation\test_nordvik_generalization.py -q
 ```
 
 No customers, adoption, savings or production deployment are claimed.

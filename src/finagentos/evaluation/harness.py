@@ -208,6 +208,7 @@ def provider_diagnostics(run: AgentRun) -> dict[str, object] | None:
         "model_id": run.metadata.model_id,
         "error_code": last.error_code,
         "error_kind": last.error_kind,
+        "error_detail": last.error_detail,
         "http_status": last.http_status,
         "retryable": last.retryable,
         "transport_invoked": last.transport_invoked,

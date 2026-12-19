@@ -14,6 +14,22 @@ import { useApp } from "../store";
 import { DEMO_MODE } from "../demo";
 import type { AgentRunResult, ClaimView, VerifiedFact } from "../types";
 
+/** One-line explanation of a typed answer kind, shown only when it is not a complete answer. */
+const ANSWER_KIND_NOTE: Record<string, string> = {
+  partial_answer:
+    "Partially answered: some requested values were independently verified, others are missing or unverified.",
+  clarification_required:
+    "Clarification required: the question did not identify a metric, period or comparison basis precisely enough to answer without guessing. No financial value was invented.",
+  unsupported_request:
+    "Not supported: this workspace does not model the requested item. The absence is reported as unavailable, never as zero.",
+  unavailable_value:
+    "No authoritative value is available for the request. This is not a measured zero.",
+  resource_exhausted:
+    "Stopped by a resource ceiling before a final verified answer. The run is not a financial success.",
+  provider_failure:
+    "The model provider failed before independent verification. No financial value is reported.",
+};
+
 /** One completed run, rendered as an assistant turn with audit detail folded away. */
 function RunCard({
   run,
@@ -41,6 +57,7 @@ function RunCard({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Pill value={run.provider.mode === "simulated" ? "scripted simulation" : "live model"} />
           <Pill value={run.stop_reason} />
+          {run.response.answer_kind ? <Pill value={run.response.answer_kind} /> : null}
           <span className="text-slate-500">{run.provider.label}</span>
           <span className="ml-auto text-slate-500">
             {periodLabel(run.period ?? "")} ·{" "}
@@ -48,6 +65,13 @@ function RunCard({
             {run.budget.charged_tokens} charged tokens
           </span>
         </div>
+
+        {run.response.answer_kind && run.response.answer_kind !== "answer" ? (
+          <p className="rounded border border-white/10 bg-navy-950/40 px-2.5 py-1.5 text-xs text-slate-300">
+            {ANSWER_KIND_NOTE[run.response.answer_kind] ??
+              "This run did not produce a complete verified financial answer."}
+          </p>
+        ) : null}
 
         <p className="text-sm leading-relaxed text-slate-100">{run.response.summary}</p>
 
